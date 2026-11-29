@@ -366,18 +366,44 @@ module SystolicMesh #(
 
   // ── Bias queue: sums reach the reducers in the order they were started ──
   assign bias_push = start_accept && !last_partial;
-  // The head entry as a register (bq_head == bias_qv[bq_rd] ? bias_q[bq_rd] : 0, every cycle): its next value comes from next cycle's read
-  // slot, a push into that slot this cycle first. The reducers take a register, not bq_rd's select through the fanout to every one of
-  // them (bq_rd -> acc_unit/rd_bias was six N16 meshes' limit at 4200cb3, 0.84-0.92).
-  logic [MATRIX_SIZE-1:0][ACC_DATA_WIDTH-1:0] bq_head;
+  // The head entry as a register (bq_head == bias_qv[bq_rd] ? bias_q[bq_rd] : 0, every cycle), and the entry after it as a lookahead register
+  // (bq_next, the same for bq_rd + 1). The reducers take a register, not bq_rd's select through the fanout to every one of them (bq_rd ->
+  // acc_unit/rd_bias was six N16 meshes' limit at 4200cb3, 0.84-0.92). reduce_start_q only picks between two values ready from registers
+  // (advance or hold), at the last level: deciding the read slot from it first (nrd = reduce_start_q ? bq_rd + 1 : bq_rd, then an entry
+  // select fanned out to N x 32 bits) was 17 of 21 meshes' limit at ebd5950, 0.82-0.92. bq_next's own entry select, slot bq_rd + 2, comes
+  // from a one-hot ring per column (bq_oh2), a register, so it is an AND-OR from flops. A push into the slot a register is taking wins.
+  logic [MATRIX_SIZE-1:0][ACC_DATA_WIDTH-1:0] bq_head, bq_next;
+  logic [$clog2(BIAS_Q)-1:0] bq_rd1, bq_rd2;    // bq_rd + 1 and bq_rd + 2, as registers
+  logic [MATRIX_SIZE-1:0][BIAS_Q-1:0] bq_oh2;   // per column, slot bq_rd + 2 as one-hot
+  logic [MATRIX_SIZE-1:0][ACC_DATA_WIDTH-1:0] bq_push_w, bq_ent2;
+  logic bq_p0, bq_p1, bq_p2;                    // a push into slot bq_rd, bq_rd + 1, bq_rd + 2 this cycle
+  always_comb begin
+    bq_p0 = bias_push && (bq_wr == bq_rd);
+    bq_p1 = bias_push && (bq_wr == bq_rd1);
+    bq_p2 = bias_push && (bq_wr == bq_rd2);
+    for (int c = 0; c < MATRIX_SIZE; c++) begin
+      bq_push_w[c] = stg_bias_v ? bias_i[c] : '0;
+      bq_ent2[c] = '0;
+      for (int e = 0; e < BIAS_Q; e++) bq_ent2[c] = bq_ent2[c] | ({ACC_DATA_WIDTH{bq_oh2[c][e] && bias_qv[e]}} & bias_q[e][c]);
+    end
+  end
   always_ff @(posedge clk_i or negedge rstn_i)
-    if (!rstn_i) bq_head <= '0;
-    else begin
-      automatic logic [$clog2(BIAS_Q)-1:0] nrd;
-      nrd = reduce_start_q ? bq_rd + 1'b1 : bq_rd;
-      for (int c = 0; c < MATRIX_SIZE; c++)
-        if (bias_push && bq_wr == nrd) bq_head[c] <= stg_bias_v ? bias_i[c] : '0;
-        else bq_head[c] <= bias_qv[nrd] ? bias_q[nrd][c] : '0;
+    if (!rstn_i) begin
+      bq_head <= '0;
+      bq_next <= '0;
+      bq_rd1  <= $clog2(BIAS_Q)'(1);
+      bq_rd2  <= $clog2(BIAS_Q)'(2);
+      for (int c = 0; c < MATRIX_SIZE; c++) bq_oh2[c] <= BIAS_Q'(1) << 2;
+    end else begin
+      for (int c = 0; c < MATRIX_SIZE; c++) begin
+        bq_head[c] <= reduce_start_q ? (bq_p1 ? bq_push_w[c] : bq_next[c]) : (bq_p0 ? bq_push_w[c] : bq_head[c]);
+        bq_next[c] <= reduce_start_q ? (bq_p2 ? bq_push_w[c] : bq_ent2[c]) : (bq_p1 ? bq_push_w[c] : bq_next[c]);
+        if (reduce_start_q) bq_oh2[c] <= {bq_oh2[c][BIAS_Q-2:0], bq_oh2[c][BIAS_Q-1]};
+      end
+      if (reduce_start_q) begin
+        bq_rd1 <= bq_rd1 + 1'b1;
+        bq_rd2 <= bq_rd2 + 1'b1;
+      end
     end
   assign red_bias = bq_head;
 
@@ -669,6 +695,16 @@ module SystolicMesh #(
   end
   a_bq_head: assert property (@(posedge clk_i) disable iff (!rstn_i) bq_head_ok)
     else $error("SystolicMesh: a_bq_head: the bias queue's head register is not entry %0d", bq_rd);
+  logic bq_next_ok;  // the lookahead register is entry bq_rd + 1's, and the pointer copies and every column's ring agree with bq_rd
+  always_comb begin
+    bq_next_ok = (bq_rd1 == bq_rd + 1'b1) && (bq_rd2 == bq_rd + 2'd2);
+    for (int c = 0; c < MATRIX_SIZE; c++) begin
+      if (bq_next[c] != (bias_qv[bq_rd1] ? bias_q[bq_rd1][c] : '0)) bq_next_ok = 1'b0;
+      if (bq_oh2[c] != (BIAS_Q'(1) << bq_rd2)) bq_next_ok = 1'b0;
+    end
+  end
+  a_bq_next: assert property (@(posedge clk_i) disable iff (!rstn_i) bq_next_ok)
+    else $error("SystolicMesh: a_bq_next: the bias queue's lookahead register or its pointers are not entry %0d + 1", bq_rd);
   a_bias_queue_held: assert property (@(posedge clk_i) disable iff (!rstn_i) reduce_start |-> bq_n != 0)
     else $error("SystolicMesh: a reduce started with no bias queued");
   a_wc_bus: assert property (@(posedge clk_i) disable iff (!rstn_i) !(wc_write_enable_i && north_write_enable_i))
