@@ -33,7 +33,7 @@ module AccumulationUnit #(
   localparam int PW = (PIXELS > 1) ? $clog2(PIXELS) : 1;
   localparam int ACC_DATA_WIDTH = sienna_fmt_pkg::ACC_DATA_WIDTH;
   localparam int RESULT_DATA_WIDTH = sienna_fmt_pkg::RESULT_DATA_WIDTH;
-  localparam int ADD_LAT = sienna_fmt_pkg::add_latency(ACC_DATA_WIDTH);  // fmt_add: valid_i at t, done_o at t+ADD_LAT
+  localparam int ADD_LAT = sienna_fmt_pkg::ADD_LATENCY;  // fmt_add MESH: valid_i at t, done_o at t+ADD_LAT
   localparam int LEVELS = $clog2(P);  // adder levels; 0 when there is one partial
   localparam int RD_LAT = (PW <= 6) ? 1 : (PW + 5) / 6;  // the arrays' read: one cycle per 64:1 select stage (SystolicArray's RD_LAT, the same rule)
   localparam int BD = (RD_LAT > 1) ? RD_LAT - 1 : 1;  // the bias word's extra delay stages
@@ -136,7 +136,7 @@ module AccumulationUnit #(
     logic [NXT_W-1:0] done_bits;
     for (genvar m = 0; m < NXT_W; m++) begin : NODE
       if (2 * m + 1 < IN_W) begin : ADD
-        fmt_add #(.DATA_WIDTH(ACC_DATA_WIDTH)) adder (.clk_i(clk_i), .rstn_i(rstn_i), .valid_i(lvl_v[l]), .a_i(lvl_d[l][2*m]),
+        fmt_add #(.DATA_WIDTH(ACC_DATA_WIDTH), .MESH(1'b1)) adder (.clk_i(clk_i), .rstn_i(rstn_i), .valid_i(lvl_v[l]), .a_i(lvl_d[l][2*m]),
             .b_i(lvl_d[l][2*m+1]), .sum_o(lvl_d[l+1][m]), .done_o(done_bits[m]));  // the accumulator add: fp32 in floats, int32 in int8
       end else begin : PASS
         // An odd entry out: delay it by the adder latency so it stays aligned with its level.

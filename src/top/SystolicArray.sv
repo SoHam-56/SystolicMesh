@@ -45,7 +45,7 @@ module SystolicArray #(
   localparam int KW = (K > 1) ? $clog2(K) : 1;
   localparam int OB_AW = $clog2(2 * AD);  // the operand banks' word address
   // A continuing pass reads the slots its set's previous pass wrote: with K < S a PE reuses each slot every pass, so the pass waits S cycles.
-  localparam int S = sienna_fmt_pkg::add_latency(ACC_DATA_WIDTH) + 1;  // a PE slot is ready S cycles after its add issues
+  localparam int S = sienna_fmt_pkg::ADD_LATENCY + 1;  // a PE slot is ready S cycles after its add issues
   localparam int GW = $clog2(S + 1);
 
   // Operand banks: A row-major (A[r][kk] at r*K+kk), B row-major (B[kk][c] at kk*N+c), two banks each in one word memory (mem_array).

@@ -58,7 +58,7 @@ module SystolicMesh #(
   localparam int STG_W = WCTW + 7;  // the staging put's sideband
   localparam int RBW = $clog2(RESULT_BANKS);
   localparam int AK = COLLAPSE_K ? MATRIX_SIZE : TILE_SIZE;  // depth of each array's product
-  localparam int ADD_LAT = sienna_fmt_pkg::add_latency(ACC_DATA_WIDTH);  // the PEs' and reducers' fmt_add
+  localparam int ADD_LAT = sienna_fmt_pkg::ADD_LATENCY;  // the PEs' and reducers' fmt_add (MESH)
   localparam int U = (AK < ADD_LAT + 1) ? AK : ADD_LAT + 1;  // partial sums per array pixel: the adder latency plus one
   localparam int RPU = RP * U;  // partials the reducer sums per pixel
   localparam int BIAS_Q = 1 << $clog2(4 + ACC_BANKS + 1);  // sets between start and reduce: staging, operand and partial-sum banks
