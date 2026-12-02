@@ -442,9 +442,18 @@ module SystolicMesh #(
       bq_n <= bq_n + (bias_push ? 1'b1 : 1'b0) - (reduce_start ? 1'b1 : 1'b0);
     end
   end
-  always_ff @(posedge clk_i or negedge rstn_i)  // the pack flag goes with its sum from the bias queue to the result bank
+  // The pack flag goes with its sum from the bias queue to the result bank, a cycle after the decision as the reducers copy the bias:
+  // reduce_start is the AND of every tile's final flag (14 levels at int8 N16 T2, 0.862 ns into out_pk at ee4faf2), and out_pk is read
+  // only once its bank is FULL. bias_pk[bq_rd] still holds the entry then: bq_rd moves and a push can land on it only at that edge.
+  always_ff @(posedge clk_i or negedge rstn_i)
     if (!rstn_i) out_pk <= '0;
-    else if (reduce_start) out_pk[out_wr] <= bias_pk[bq_rd];
+    else if (reduce_start_q) out_pk[out_wr_q] <= bias_pk[bq_rd];
+`ifndef SYNTHESIS
+  logic pk_at_start;  // checks only: the entry's flag as the decision saw it
+  always_ff @(posedge clk_i) if (reduce_start) pk_at_start <= bias_pk[bq_rd];
+  a_pk_late: assert property (@(posedge clk_i) disable iff (!rstn_i) reduce_start_q |-> bias_pk[bq_rd] == pk_at_start && out_state[out_wr_q] == R_WRITING)
+    else $error("SystolicMesh: a_pk_late: bias queue entry %0d's pack flag changed between the reduce decision and its copy", bq_rd);
+`endif
 
   assign mesh_busy = (bstate != B_IDLE) || arrays_busy || reducers_busy;
 
