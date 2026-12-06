@@ -3,13 +3,13 @@
 // ProcessingElement in the build's format: every slot of every set against its exact sum, sets back to back, two-pass sets, the extremes.
 // int8 sums in wrapping int32 over the whole range; floats take integers of 1 to 255 in magnitude, whose products and sums fp32 holds exactly.
 module TB_PE #(
-    parameter int K = (sienna_fmt_pkg::EXPONENT_WIDTH == 0) ? 4 : 8  // products per pass; floats K >= ADD_LATENCY + 1, see the note at U
+    parameter int K = (sienna_fmt_pkg::EXPONENT_WIDTH == 0) ? 4 : sienna_fmt_pkg::ADD_LATENCY + 1  // products per pass; floats K >= ADD_LATENCY + 1, see the note at U
 );
   localparam int DW = sienna_fmt_pkg::DATA_WIDTH, ACC_W = sienna_fmt_pkg::ACC_DATA_WIDTH;
   localparam bit IS_INT = sienna_fmt_pkg::EXPONENT_WIDTH == 0;  // the bench's own encoder; the PE never sees the format
   localparam int MAN_W = sienna_fmt_pkg::MANTISSA_WIDTH;
   localparam int BANKS = 3, BW = 2;
-  localparam int U = (K < sienna_fmt_pkg::ADD_LATENCY + 1) ? K : sienna_fmt_pkg::ADD_LATENCY + 1;  // int8 2, floats 6; with K < ADD_LATENCY + 1 a back-to-back pass reads a slot whose add is in flight (floats at -GK=4)
+  localparam int U = (K < sienna_fmt_pkg::ADD_LATENCY + 1) ? K : sienna_fmt_pkg::ADD_LATENCY + 1;  // int8 2, floats 9; with K < ADD_LATENCY + 1 a back-to-back pass reads a slot whose add is in flight (floats at -GK=4)
   localparam int NSETS = 40;
 
   logic clk = 0, rstn = 0;
