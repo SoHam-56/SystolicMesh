@@ -37,6 +37,7 @@ DESIGN_FILES = \
   top/SystolicMesh.sv \
   top/SystolicArray.sv \
   mem/MeshOutputSram.sv \
+  mem/MeshOutputBanked.sv \
   engine/AccumulationUnit.sv \
   engine/ProcessingElement.sv \
   ../ArithmeticLibrary/src/fmt/fmt_mul.sv \

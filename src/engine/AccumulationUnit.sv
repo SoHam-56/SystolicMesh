@@ -10,12 +10,18 @@ module AccumulationUnit #(
     parameter TILE_ROW_OFFSET = 0,
     parameter TILE_COL_OFFSET = 0,
     parameter RESULT_BANKS = 2,
+    // The staggered walk (MeshOutputBanked): the plain row-major order rotated to start at pixel ROW_SHIFT * N (an unpacked set) or
+    // COL_SHIFT (a packed set), so the reducers' writes of one step land in different result-memory banks; a rotation, so the arrays'
+    // one-hot read rings (SystolicArray) still step a place per read. 0, 0: the plain walk.
+    parameter int ROW_SHIFT = 0,
+    parameter int COL_SHIFT = 0,
     parameter RBW = (RESULT_BANKS > 1) ? $clog2(RESULT_BANKS) : 1
 ) (
     input logic clk_i,
     input logic rstn_i,
     input logic start_i,  // read the arrays' oldest final set now
     input logic [RBW-1:0] out_bank_i,  // result bank this set is written to
+    input logic pack_i,  // at start: the set is packed (its walk shifts columns, not rows)
     input logic [P-1:0][sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] tile_data_i,  // partials, bias and the tree: the accumulator's width
     input logic [N-1:0][sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] bias_i,  // at start: the set's bias for this tile's N columns, zero for none
     output logic [sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] bias_word_o,  // bias of the pixel read last cycle, one of the P inputs
@@ -46,12 +52,15 @@ module AccumulationUnit #(
   endfunction
 
   logic reading;
-  logic [PW-1:0] rd_idx;
+  logic [PW-1:0] rd_idx;  // the walk's step
+  logic rd_pk;  // the set's packing, for its walk
+  logic [PW-1:0] rd_pix;  // the pixel the step reads: row-major index in the tile
   logic [RBW-1:0] rd_bank;
   logic [N-1:0][ACC_DATA_WIDTH-1:0] rd_bias;  // the set's biases, rotated a word per read: rd_bias[0] is the pixel's (rd_bias[rd_idx % N] was
                                              // an N:1 word select on a stepping counter, the int8 N16 T2 mesh's 0.869 ns at 0.8)
   // Pixel index and result bank travel beside the data, LAT cycles from read to write.
   logic          tag_v   [LAT];
+  logic          tag_last[LAT];  // the walk's last step (its pixel is not PIXELS - 1 under a staggered walk)
   logic [PW-1:0] tag_idx [LAT];
   logic [RBW-1:0] tag_bank[LAT];
   // The tree: level 0 holds the P partials, one cycle behind the read.
@@ -65,7 +74,11 @@ module AccumulationUnit #(
 
   assign ready_o   = !reading || read_done_o;  // the next set may start as the last pixel is read
   assign rd_en_o   = reading;
-  assign rd_addr_o = rd_idx;
+  // Step s -> pixel (s + OFF) mod N*N, OFF = ROW_SHIFT * N unpacked, COL_SHIFT packed (N here is the tile's side). The column still steps
+  // by one each read, so the bias rotation below holds for both, started at OFF's column.
+  localparam int OFF_U = (ROW_SHIFT % N) * N, OFF_P = COL_SHIFT % N;
+  assign rd_pix = PW'((int'(rd_idx) + (rd_pk ? OFF_P : OFF_U)) % PIXELS);
+  assign rd_addr_o = rd_pix;
   assign read_done_o = reading && (rd_idx == PW'(PIXELS - 1));
 
   always_ff @(posedge clk_i or negedge rstn_i) begin
@@ -73,11 +86,14 @@ module AccumulationUnit #(
       reading <= 1'b0;
       rd_idx  <= '0;
       rd_bank <= '0;
+      rd_pk   <= 1'b0;
     end else if (start_i && ready_o) begin
       reading <= 1'b1;
       rd_idx  <= '0;
       rd_bank <= out_bank_i;
-      rd_bias <= bias_i;
+      rd_pk   <= pack_i;
+      // A packed walk starts each row at column COL_SHIFT: the biases rotated that far, so rd_bias[0] is the first pixel's.
+      for (int c = 0; c < N; c++) rd_bias[c] <= (pack_i && OFF_P != 0) ? bias_i[(c + OFF_P) % N] : bias_i[c];
     end else if (reading) begin
       if (rd_idx == PW'(PIXELS - 1)) reading <= 1'b0;
       else rd_idx <= rd_idx + 1'b1;
@@ -100,8 +116,8 @@ module AccumulationUnit #(
   // The rotated word is the select it replaced on every reading cycle (idle cycles' bias words are not read).
   logic [N-1:0][ACC_DATA_WIDTH-1:0] rd_bias_ref;
   always_ff @(posedge clk_i) if (start_i && ready_o) rd_bias_ref <= bias_i;
-  a_bias_rot: assert property (@(posedge clk_i) disable iff (!rstn_i) reading |-> rd_bias[0] == rd_bias_ref[int'(rd_idx) % N])
-    else $error("AccumulationUnit: a_bias_rot: the rotated bias %h is not the pixel %0d's %h", rd_bias[0], rd_idx, rd_bias_ref[int'(rd_idx) % N]);
+  a_bias_rot: assert property (@(posedge clk_i) disable iff (!rstn_i) reading |-> rd_bias[0] == rd_bias_ref[int'(rd_pix) % N])
+    else $error("AccumulationUnit: a_bias_rot: the rotated bias %h is not the pixel %0d's %h", rd_bias[0], rd_pix, rd_bias_ref[int'(rd_pix) % N]);
 `endif
 
   // Pixel index and result bank travel beside the data, LAT cycles from read to write.
@@ -109,15 +125,18 @@ module AccumulationUnit #(
     if (!rstn_i) begin
       for (int s = 0; s < LAT; s++) begin
         tag_v[s]    <= 1'b0;
+        tag_last[s] <= 1'b0;
         tag_idx[s]  <= '0;
         tag_bank[s] <= '0;
       end
     end else begin
       tag_v[0]    <= reading;
-      tag_idx[0]  <= rd_idx;
+      tag_last[0] <= reading && (rd_idx == PW'(PIXELS - 1));
+      tag_idx[0]  <= rd_pix;  // the pixel, so the write lands at its own element
       tag_bank[0] <= rd_bank;
       for (int s = 1; s < LAT; s++) begin
         tag_v[s]    <= tag_v[s-1];
+        tag_last[s] <= tag_last[s-1];
         tag_idx[s]  <= tag_idx[s-1];
         tag_bank[s] <= tag_bank[s-1];
       end
@@ -178,7 +197,7 @@ module AccumulationUnit #(
   end
   assign write_addr_o = int'(w_bank) * BANK_OFFSET +
                         ((TILE_ROW_OFFSET + int'(w_idx) / N) * MATRIX_WIDTH) + (TILE_COL_OFFSET + int'(w_idx) % N);
-  assign written_o    = write_en_o && (w_idx == PW'(PIXELS - 1));
+  assign written_o    = write_en_o && tag_last[LAT-1];
 
   always_comb begin
     in_tree = 1'b0;

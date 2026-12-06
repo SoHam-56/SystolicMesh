@@ -159,7 +159,6 @@ module SystolicMesh #(
   logic res_rd_q, rq_first_q, rq_last_q, rq_pk_q;  // the read a cycle on, at the memory: its address registered (the bank and beat select into the read mux was the mesh's path)
   logic [$clog2(RES_MAX + 1)-1:0] res_cnt;  // result credits held
   logic [WIDE_READ-1:0][RESULT_DATA_WIDTH-1:0] res_words;
-  logic [WIDE_READ-1:0][31:0] wide_addr, wide_addr_q;
   // Per output tile: U partials from each depth slice, flattened for its reducer; the tiles' and reducers' handshakes.
   logic [TILES_PER_DIM-1:0][TILES_PER_DIM-1:0][RPU-1:0][ACC_DATA_WIDTH-1:0] t_data;
   logic [TILES_PER_DIM-1:0][TILES_PER_DIM-1:0] t_ren;
@@ -459,6 +458,11 @@ module SystolicMesh #(
   always_ff @(posedge clk_i or negedge rstn_i)
     if (!rstn_i) out_pk <= '0;
     else if (reduce_start_q) out_pk[out_wr_q] <= bias_pk[bq_rd];
+  // The same flag for the reducers' walk, as they start (a_pk_late: the entry holds it from the decision to the copy).
+  logic red_pk;
+  always_ff @(posedge clk_i or negedge rstn_i)
+    if (!rstn_i) red_pk <= 1'b0;
+    else if (reduce_start) red_pk <= bias_pk[bq_rd];
 `ifndef SYNTHESIS
   logic pk_at_start;  // checks only: the entry's flag as the decision saw it
   always_ff @(posedge clk_i) if (reduce_start) pk_at_start <= bias_pk[bq_rd];
@@ -549,28 +553,30 @@ module SystolicMesh #(
       end
       if (res_put && rq_last_q) pb_idx <= '0;  // reads stopped at the last beat, so this never meets a read
     end
-  always_ff @(posedge clk_i) wide_addr_q <= wide_addr;  // no reset: read only with res_rd_q, so it loads every cycle (res_rd as the
-                                                     // enable of every address bit was the meshes' res_rd_q -> wide_addr_q at 0.8)
+  // The read's result bank and beat a cycle on, at the memory (no reset: read only with res_rd_q, so they load every cycle; res_rd as
+  // their enable was the meshes' res_rd_q -> wide_addr_q path at 0.8). MeshOutputBanked finds each lane's word from them.
+  logic [RBW-1:0] rd_bank_q;
+  logic [$clog2(BEATS + 1)-1:0] rd_beat_q;
+  always_ff @(posedge clk_i) {rd_bank_q, rd_beat_q} <= {out_rd, pb_idx};
 
-  always_comb
-    for (int k = 0; k < WIDE_READ; k++)
-      wide_addr[k] = int'(out_rd) * GLOBAL_ELEMENTS + (out_pk[out_rd]
-                     ? ((k / MATRIX_SIZE) * BEATS + int'(pb_idx)) * MATRIX_SIZE + k % MATRIX_SIZE
-                     : k * BEATS + int'(pb_idx));
-
-  MeshOutputSram #(
-      .DEPTH(RESULT_BANKS * GLOBAL_ELEMENTS),
-      .DATA_WIDTH(RESULT_DATA_WIDTH),
-      .NUM_PORTS(NUM_TILES),
-      .WIDE(WIDE_READ)
+  // The result memory as one-write, one-read banks (an FPGA RAM or an OpenRAM macro each): lane k reads only its own banks, and the
+  // reducers' staggered walks put each step's writes on different banks (MeshOutputBanked).
+  MeshOutputBanked #(
+      .N(MATRIX_SIZE),
+      .T(TILE_SIZE),
+      .WIDE(WIDE_READ),
+      .RESULT_BANKS(RESULT_BANKS),
+      .DATA_WIDTH(RESULT_DATA_WIDTH)
   ) output_mem (
       .clk_i(clk_i),
       .rstn_i(rstn_i),
+      .pk_i(out_pk),
       .we_i(sram_we_agg),
       .waddr_i(sram_addr_bank),
       .wdata_i(sram_data_agg),
-      .wide_enable_i(res_rd_q),
-      .wide_addr_i(wide_addr_q),
+      .rd_i(res_rd_q),
+      .rd_bank_i(rd_bank_q),
+      .rd_beat_i(rd_beat_q),
       .wide_data_o(res_words),
       .wide_valid_o(res_put)
   );
@@ -612,9 +618,13 @@ module SystolicMesh #(
             .N(TILE_SIZE),
             .MATRIX_WIDTH(MATRIX_SIZE),
             .TILE_ROW_OFFSET(i * TILE_SIZE),
-            .TILE_COL_OFFSET(j * TILE_SIZE)
+            .TILE_COL_OFFSET(j * TILE_SIZE),
+            // MeshOutputBanked's stagger: an unpacked walk's rows on by j * R (R = rows a lane holds), a packed walk's columns on by i
+            .ROW_SHIFT((j * ((MATRIX_SIZE / WIDE_READ > 1) ? MATRIX_SIZE / WIDE_READ : 1)) % TILE_SIZE),
+            .COL_SHIFT(i % TILE_SIZE)
         ) acc_unit (
             .clk_i       (clk_i),
+            .pack_i      (red_pk),
             .rstn_i      (rstn_i),
             .start_i     (reduce_start_q),
             .out_bank_i  (out_wr_q),
@@ -648,7 +658,10 @@ module SystolicMesh #(
                 .NORTH_WORDS(LW),
                 .U(U),
                 .BANKS(ACC_BANKS),
-                .COL0(COLLAPSE_K ? j * TILE_SIZE : 0)
+                .COL0(COLLAPSE_K ? j * TILE_SIZE : 0),
+                // The reducer's walk (its ROW_SHIFT / COL_SHIFT as pixel offsets): the read rings start where it does
+                .OFF_U(((j * ((MATRIX_SIZE / WIDE_READ > 1) ? MATRIX_SIZE / WIDE_READ : 1)) % TILE_SIZE) * TILE_SIZE),
+                .OFF_P(i % TILE_SIZE)
             ) tile (
                 .clk_i(clk_i),
                 .rstn_i(rstn_i),
@@ -664,6 +677,7 @@ module SystolicMesh #(
                 .set_final_o(a_final[i][j][k]),
                 .next_final_o(a_next[i][j][k]),
                 .read_enable_i(t_ren[i][j]),
+                .pack_i(red_pk),
                 .read_addr_i(t_addr[i][j]),
                 .read_data_o(rd),
                 .read_valid_o(),

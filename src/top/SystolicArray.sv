@@ -9,7 +9,11 @@ module SystolicArray #(
     parameter int NORTH_WORDS = N,  // B words per write: one row of B
     parameter int BANKS       = 3,  // sets whose partials the PEs hold at once
     parameter int U           = (K < sienna_fmt_pkg::ADD_LATENCY + 1) ? K : sienna_fmt_pkg::ADD_LATENCY + 1,  // partial sums per pixel, combined by the reader
-    parameter int COL0        = 0   // mesh column of this tile's column 0, for packed blocks
+    parameter int COL0        = 0,  // mesh column of this tile's column 0, for packed blocks
+    // The reducer's walk starts at pixel OFF_U (an unpacked set) or OFF_P (a packed one) and steps a pixel per read, wrapping
+    // (AccumulationUnit's rotation for MeshOutputBanked): the read rings idle at the next set's start. 0, 0: the plain walk.
+    parameter int OFF_U       = 0,
+    parameter int OFF_P       = 0
 ) (
     input logic clk_i,
     input logic rstn_i,
@@ -27,6 +31,7 @@ module SystolicArray #(
     output logic                               set_final_o,    // the oldest unread set is final in every PE
     output logic                               next_final_o,   // so is the one after it, for a reader about to release
     input  logic                               read_enable_i,
+    input  logic                               pack_i,  // the next set the reducer reads is packed (its walk starts at OFF_P)
     input  logic [          $clog2(N*N)-1:0]   read_addr_i,
     output logic [U-1:0][sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] read_data_o,    // the pixel's U partial sums, RD_LAT cycles later (one per 64:1 select stage)
     output logic                               read_valid_o,
@@ -234,6 +239,9 @@ module SystolicArray #(
   end
   logic [N-1:0] feed_re;  // row r reads on its command
   always_comb for (int r = 0; r < N; r++) feed_re[r] = cmd_v[r];
+  // The operand buffers stay one array each for now: a write carries WEST_WORDS / NORTH_WORDS (the mesh's load width, LW) words, more
+  // than a tile's columns in the layer mode (and K < LW at collapse-k 0), so banking them by column put several writes a cycle on a bank
+  // (a_bank_ports on b_mem, 2026-12-07). Their banking needs LW-wide banks with the reads' skew checked, as output_mem's was.
   mem_array #(.DEPTH(2 * AD), .WIDTH(DATA_WIDTH), .NW(WEST_WORDS), .NR(N), .SYNC_READ(1'b1)) a_mem (
       .clk_i(clk_i), .we_i(am_we), .waddr_i(am_waddr), .wmask_i('1), .wdata_i(am_wdata), .re_i(feed_re), .raddr_i(am_raddr), .rdata_o(am_rdata));
   mem_array #(.DEPTH(2 * AD), .WIDTH(DATA_WIDTH), .NW(NORTH_WORDS), .NR(N), .SYNC_READ(1'b1)) b_mem (
@@ -319,13 +327,13 @@ module SystolicArray #(
       end
     end
   end
-  // RD_LAT == 1: the read position held decoded, a one-hot ring over the tile's pixels (the reducer reads them 0 .. N*N - 1 in order,
-  // back to back or after a pause from 0), so no decode of read_addr_i sits in front of the N*N:1 select (the reducer's rd_idx into a
+  // RD_LAT == 1: the read position held decoded, a one-hot ring over the tile's pixels (the reducer reads them in order from its walk's
+  // start, OFF_U or OFF_P, wrapping), so no decode of read_addr_i sits in front of the N*N:1 select (the reducer's rd_idx into a
   // 64:1 select was int8 N16 T8's and N8 T8's 0.87-0.91 at 4200cb3, rd_idx -> tile/read_data_o).
   if (RD_LAT == 1) begin : G_FLAT_RD
     always_ff @(posedge clk_i or negedge rstn_i)
       if (!rstn_i) rd_oh1 <= (N * N)'(1);
-      else rd_oh1 <= read_enable_i ? {rd_oh1[N*N-2:0], rd_oh1[N*N-1]} : (N * N)'(1);
+      else rd_oh1 <= read_enable_i ? {rd_oh1[N*N-2:0], rd_oh1[N*N-1]} : (N * N)'(1) << (pack_i ? OFF_P : OFF_U);
 `ifndef SYNTHESIS
     a_rd_oh1: assert property (@(posedge clk_i) disable iff (!rstn_i) read_enable_i |-> rd_oh1 == ((N * N)'(1) << read_addr_i))
       else $error("SystolicArray: a_rd_oh1: the one-hot read position %h is not pixel %0d", rd_oh1, read_addr_i);
@@ -358,8 +366,10 @@ module SystolicArray #(
         rd_loc <= '0;
         for (int j = 0; j < RG; j++) rd_oh_g[j] <= GW'(1);
       end else begin
-        rd_loc <= read_enable_i ? rd_loc + 1'b1 : '0;
-        for (int j = 0; j < RG; j++) rd_oh_g[j] <= read_enable_i ? {rd_oh_g[j][GW-2:0], rd_oh_g[j][GW-1]} : GW'(1);
+        // Idle: the next set's start pixel (the reducer reads one cycle after a start at the earliest, so pack_i is the set's by then).
+        rd_loc <= read_enable_i ? rd_loc + 1'b1 : RPW'(pack_i ? OFF_P : OFF_U);
+        for (int j = 0; j < RG; j++)
+          rd_oh_g[j] <= read_enable_i ? {rd_oh_g[j][GW-2:0], rd_oh_g[j][GW-1]} : GW'(1) << ((pack_i ? OFF_P : OFF_U) % GW);
       end
 `ifndef SYNTHESIS
     a_rd_loc: assert property (@(posedge clk_i) disable iff (!rstn_i) read_enable_i |-> rd_loc == read_addr_i)

@@ -44,6 +44,7 @@ module TB_SystolicArray #(
       .set_final_o         (set_final),
       .next_final_o        (),
       .read_enable_i       (rd_en),
+      .pack_i(1'b0),  // the plain walk (OFF_U = OFF_P = 0)
       .read_addr_i         (rd_addr),
       .read_data_o         (rd_data),
       .read_valid_o        (rd_valid),
