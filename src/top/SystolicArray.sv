@@ -48,21 +48,20 @@ module SystolicArray #(
   localparam int LS = (RD_LAT > 1) ? RD_LAT - 2 : 0;  // the last tree stage before read_data_o
   localparam int RG = (N * N + (1 << RSEL) - 1) >> RSEL;  // registers in the first stage, one per group of 64 pixels
   localparam int KW = (K > 1) ? $clog2(K) : 1;
-  localparam int OB_AW = $clog2(2 * AD);  // the operand banks' word address
+  localparam int BB = NORTH_WORDS / N;  // B's words a column bank takes per write
+  localparam int BBW = (BB > 1) ? $clog2(BB) : 1;
+  localparam int BD = 2 * K / BB;  // a column bank's rows
+  localparam int BAW = (BD > 1) ? $clog2(BD) : 1;
   // A continuing pass reads the slots its set's previous pass wrote: with K < S a PE reuses each slot every pass, so the pass waits S cycles.
   localparam int S = sienna_fmt_pkg::ADD_LATENCY + 1;  // a PE slot is ready S cycles after its add issues
   localparam int GW = $clog2(S + 1);
 
-  // Operand banks: A row-major (A[r][kk] at r*K+kk), B row-major (B[kk][c] at kk*N+c), two banks each in one word memory (mem_array).
-  // Written WEST_WORDS / NORTH_WORDS words at a time; row r's feed reads A's word (r, kk) and B's word (kk, r) combinationally into a_feed / b_feed.
+  // Operand buffers (two each, lb written, cmd_ob read): A row-major (A[r][kk]), B row-major (B[kk][c]), loaded WEST_WORDS / NORTH_WORDS
+  // words a cycle. Row r's feed reads A's word (r, kk) and B's word (kk, r), so each is banked by the row that reads it: one write and
+  // one read port per bank (FPGA RAM or an SRAM macro, for any N, K and load width). A write is one whole row of A (WEST_WORDS = K): bank r
+  // holds row r, a K-word row per operand buffer. A write of B is BB = NORTH_WORDS / N of its rows: column bank c takes its BB words, one
+  // row of the bank, 2K / BB rows deep. The read takes a bank row; the word in it is picked by the column index registered beside it.
   logic [$clog2(AD):0] wa, wb;
-  logic [WEST_WORDS-1:0] am_we;
-  logic [WEST_WORDS-1:0][OB_AW-1:0] am_waddr;
-  logic [WEST_WORDS-1:0][DATA_WIDTH-1:0] am_wdata;
-  logic [NORTH_WORDS-1:0] bm_we;
-  logic [NORTH_WORDS-1:0][OB_AW-1:0] bm_waddr;
-  logic [NORTH_WORDS-1:0][DATA_WIDTH-1:0] bm_wdata;
-  logic [N-1:0][OB_AW-1:0] am_raddr, bm_raddr;
   logic [N-1:0][DATA_WIDTH-1:0] am_rdata, bm_rdata;
   logic lb;  // bank being written
   logic fb;  // oldest queued bank, next to feed
@@ -109,6 +108,9 @@ module SystolicArray #(
   initial begin
     if ((AD % WEST_WORDS) != 0 || (AD % NORTH_WORDS) != 0)
       $error("SystolicArray: write widths %0d/%0d must divide %0d", WEST_WORDS, NORTH_WORDS, AD);
+    if (WEST_WORDS != K || NORTH_WORDS % N != 0 || K % (NORTH_WORDS / N) != 0)
+      $error("SystolicArray: the operand banks need WEST_WORDS = K (%0d, %0d) and NORTH_WORDS a multiple of N (%0d, %0d) dividing K*N",
+             WEST_WORDS, K, NORTH_WORDS, N);
   end
   // the PEs' slot count: fewer slots reuse one within a pass before its add lands, and the spacing below assumes U = K under S
   initial if (U != ((K < S) ? K : S)) $error("SystolicArray: U=%0d must be min(K=%0d, %0d)", U, K, S);
@@ -221,31 +223,34 @@ module SystolicArray #(
       a_feed[r] = v_feed[r] ? am_rdata[r] : '0;
       b_feed[r] = v_feed[r] ? bm_rdata[r] : '0;  // column r of B
     end
-  always_comb begin
-    for (int c = 0; c < WEST_WORDS; c++) begin
-      am_we[c]    = west_write_enable_i && wa < AD;
-      am_waddr[c] = OB_AW'(int'(lb) * AD + int'(wa) + c);
-      am_wdata[c] = west_write_data_i[c];
-    end
-    for (int c = 0; c < NORTH_WORDS; c++) begin
-      bm_we[c]    = north_write_enable_i && wb < AD;
-      bm_waddr[c] = OB_AW'(int'(lb) * AD + int'(wb) + c);
-      bm_wdata[c] = north_write_data_i[c];
-    end
-    for (int r = 0; r < N; r++) begin
-      am_raddr[r] = OB_AW'(int'(cmd_ob[r]) * AD + r * K + int'(cmd_kk[r]));
-      bm_raddr[r] = OB_AW'(int'(cmd_ob[r]) * AD + int'(cmd_kk[r]) * N + r);
-    end
-  end
   logic [N-1:0] feed_re;  // row r reads on its command
   always_comb for (int r = 0; r < N; r++) feed_re[r] = cmd_v[r];
-  // The operand buffers stay one array each for now: a write carries WEST_WORDS / NORTH_WORDS (the mesh's load width, LW) words, more
-  // than a tile's columns in the layer mode (and K < LW at collapse-k 0), so banking them by column put several writes a cycle on a bank
-  // (a_bank_ports on b_mem, 2026-12-07). Their banking needs LW-wide banks with the reads' skew checked, as output_mem's was.
-  mem_array #(.DEPTH(2 * AD), .WIDTH(DATA_WIDTH), .NW(WEST_WORDS), .NR(N), .SYNC_READ(1'b1)) a_mem (
-      .clk_i(clk_i), .we_i(am_we), .waddr_i(am_waddr), .wmask_i('1), .wdata_i(am_wdata), .re_i(feed_re), .raddr_i(am_raddr), .rdata_o(am_rdata));
-  mem_array #(.DEPTH(2 * AD), .WIDTH(DATA_WIDTH), .NW(NORTH_WORDS), .NR(N), .SYNC_READ(1'b1)) b_mem (
-      .clk_i(clk_i), .we_i(bm_we), .waddr_i(bm_waddr), .wmask_i('1), .wdata_i(bm_wdata), .re_i(feed_re), .raddr_i(bm_raddr), .rdata_o(bm_rdata));
+  for (genvar r = 0; r < N; r++) begin : G_OPB
+    // A: row r's bank, written when the load reaches row r (wa / K), read at the command's operand buffer.
+    logic a_we;
+    logic [K-1:0][DATA_WIDTH-1:0] a_row;  // the bank row read, all of A's row r
+    logic [KW-1:0] a_sel;  // its word: the column index read with it
+    assign a_we = west_write_enable_i && wa < AD && int'(wa) / K == r;
+    mem_array #(.DEPTH(2), .WIDTH(K * DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1)) a_bank (
+        .clk_i(clk_i), .we_i(a_we), .waddr_i(lb), .wmask_i('1), .wdata_i(west_write_data_i), .re_i(feed_re[r]), .raddr_i(cmd_ob[r]),
+        .rdata_o(a_row));
+    // B: column r's bank; a write gives it B's words (kk, r) for the BB rows kk the write holds, at bank row lb * (K / BB) + kk / BB.
+    logic [BB-1:0][DATA_WIDTH-1:0] b_wd, b_row;
+    logic [BBW-1:0] b_sel;
+    for (genvar j = 0; j < BB; j++) begin : G_BW
+      assign b_wd[j] = north_write_data_i[j * N + r];
+    end
+    mem_array #(.DEPTH(BD), .WIDTH(BB * DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1)) b_bank (
+        .clk_i(clk_i), .we_i(north_write_enable_i && wb < AD), .waddr_i(BAW'(int'(lb) * (K / BB) + int'(wb) / NORTH_WORDS)), .wmask_i('1),
+        .wdata_i(b_wd), .re_i(feed_re[r]), .raddr_i(BAW'(int'(cmd_ob[r]) * (K / BB) + int'(cmd_kk[r]) / BB)), .rdata_o(b_row));
+    always_ff @(posedge clk_i)  // no reset: read only with the rows, which a feed loads alike
+      if (feed_re[r]) begin
+        a_sel <= cmd_kk[r];
+        b_sel <= BBW'(int'(cmd_kk[r]) % BB);
+      end
+    assign am_rdata[r] = a_row[a_sel];
+    assign bm_rdata[r] = b_row[b_sel];
+  end
 
   // ── PE grid ───────────────────────────────────────────────────────────
   for (genvar r = 0; r < N; r++) begin : FEED
