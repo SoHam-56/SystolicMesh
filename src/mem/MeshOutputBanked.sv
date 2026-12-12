@@ -79,6 +79,11 @@ module MeshOutputBanked #(
     return {KW'(lane), SW'(sub), AW'(r)};
   endfunction
 
+  // A packed set needs a lane per column (WIDE >= N); with fewer lanes the packed placement is never used (G_NO_PACK checks it), so it is
+  // a constant 0 here and its arithmetic is not built (the WIDE 4, N 8 FPGA build: pk -> place() -> the bank write address, 116 levels).
+  logic [RESULT_BANKS-1:0] pk;
+  assign pk = (WIDE >= N) ? pk_i : '0;
+
   // Each reducer's write, placed: target lane, sub-bank, row (with the result bank's offset).
   logic [NT-1:0][KW-1:0] w_lane;
   logic [NT-1:0][SW-1:0] w_sub;
@@ -90,7 +95,7 @@ module MeshOutputBanked #(
     logic [KW+SW+AW-1:0] pl;
     assign rb = RBW'(waddr_i[t] / (N * N));
     assign e  = EW'(waddr_i[t] % (N * N));
-    assign pl = place(int'(e), pk_i[rb]);
+    assign pl = place(int'(e), pk[rb]);
     assign w_lane[t] = pl[KW+SW+AW-1-:KW];
     assign w_sub[t]  = pl[SW+AW-1-:SW];
     assign w_row[t]  = AW'(int'(rb) * DB) + pl[AW-1:0];
@@ -100,7 +105,7 @@ module MeshOutputBanked #(
   logic [WIDE-1:0][SW-1:0] r_sub, r_sub_q;
   logic [AW-1:0] r_row;
   logic r_pk;
-  assign r_pk  = pk_i[rd_bank_i];
+  assign r_pk  = pk[rd_bank_i];
   assign r_row = r_pk ? AW'(int'(rd_bank_i) * DB + (int'(rd_beat_i) / (S * GP)) * GP + int'(rd_beat_i) % GP)
                       : AW'(int'(rd_bank_i) * DB + (int'(rd_beat_i) / (S * GU)) * GU + int'(rd_beat_i) % GU);
   for (genvar k = 0; k < WIDE; k++) begin : RPLACE

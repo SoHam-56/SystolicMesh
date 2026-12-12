@@ -50,7 +50,13 @@ module ProcessingElement #(
   logic [ACC_DATA_WIDTH-1:0] add_cand[2];  // add_a's next value for prod_v 0 and 1
   logic prod_v, sum_v;
   // The banks of partial sums and their bookkeeping.
-  logic [ACC_DATA_WIDTH-1:0] acc[BANKS][U];
+  // The partial sums: a one-write memory per slot u, BANKS deep (FPGA distributed RAM, an SRAM macro's shape), not a register array with a
+  // whole bank read at once (4 banks x U x 32 flops and a U-wide bank multiplexer per PE: half of a bf16 mesh's LUTs). No reset: a set's first
+  // product into a slot adds to zero, so a reused bank needs no clear, and partial_o masks the slots a set did not reach (wr_mask). Each slot
+  // reads its rd_bank word (the reader) and its cur word (the addend); slot 0 also its cur_inc word (rd_x).
+  logic [ACC_DATA_WIDTH-1:0] acc_rb[U];   // acc[rd_bank][u]
+  logic [ACC_DATA_WIDTH-1:0] acc_cur[U];  // acc[cur][u]
+  logic [ACC_DATA_WIDTH-1:0] acc_x;       // acc[cur_inc][0]
   logic [U-1:0] wr_mask[BANKS];  // per bank: slots a counted product reached this set
   logic [BW-1:0] cur;  // bank the next product joins
   logic [BW-1:0] rd_bank;  // the oldest unreleased bank, the reader's: every PE keeps its own copy, so the array's select fans out nowhere
@@ -147,8 +153,8 @@ module ProcessingElement #(
     pass_end = prod_tick && n_last;
     set_end  = pass_end && !prod_more;
     slot_y   = prod_v ? slot_inc : slot;  // for the checks below only
-    rd_x     = acc[cur_inc][0];
-    rd_y     = acc[cur][slot_y];
+    rd_x     = acc_x;
+    rd_y     = acc_cur[slot_y];
     fresh_n  = (MUL_LAT > 1) ? fresh_d[(MUL_LAT > 1) ? MUL_LAT - 2 : 0] : fresh_i;
     zero_n   = fresh_n && (pass_end || (prod_v ? u1_lt : u_lt));  // the counted products after this edge are below U
     wb_x     = sum_v && (bank_dly[ADD_LAT-1] == cur_inc) && (slot_dly[ADD_LAT-1] == '0);
@@ -159,7 +165,7 @@ module ProcessingElement #(
       sl = v ? slot_inc : slot;
       z  = fresh_n && (pass_end || (v ? u1_lt : u_lt));
       wb = sum_v && (bank_dly[ADD_LAT-1] == cur) && (slot_dly[ADD_LAT-1] == sl);
-      add_cand[v] = z ? '0 : (set_end ? (wb_x ? sum : rd_x) : (wb ? sum : acc[cur][sl]));
+      add_cand[v] = z ? '0 : (set_end ? (wb_x ? sum : rd_x) : (wb ? sum : acc_cur[sl]));
     end
   end
   always_ff @(posedge clk_i or negedge rstn_i)
@@ -217,12 +223,8 @@ module ProcessingElement #(
       u1_lt    <= (1 < U);
       taken   <= '0;
       final_o <= '0;
-      for (int b = 0; b < BANKS; b++) begin
-        wr_mask[b] <= '0;
-        for (int u = 0; u < U; u++) acc[b][u] <= '0;
-      end
+      for (int b = 0; b < BANKS; b++) wr_mask[b] <= '0;
     end else begin
-      if (sum_v) acc[bank_dly[ADD_LAT-1]][slot_dly[ADD_LAT-1]] <= sum;
       // A set's first product clears its bank's mask; each slot a counted product of its first pass reaches is marked.
       if (prod_tick && n_prod == '0 && prod_fresh) wr_mask[cur] <= prod_v ? (U'(1) << slot) : '0;
       else if (prod_v && prod_fresh && u_cnt < CW'(U)) wr_mask[cur][slot] <= 1'b1;
@@ -261,7 +263,24 @@ module ProcessingElement #(
     end
   end
 
-  always_comb for (int u = 0; u < U; u++) partial_o[u] = wr_mask[rd_bank][u] ? acc[rd_bank][u] : '0;
+  localparam int PAW = (BANKS > 1) ? $clog2(BANKS) : 1;  // a slot memory's address
+  for (genvar u = 0; u < U; u++) begin : G_PSUM
+    localparam int NRP = (u == 0) ? 3 : 2;  // rd_bank, cur, and for slot 0 cur_inc
+    logic [NRP-1:0][PAW-1:0] ra;
+    logic [NRP-1:0][ACC_DATA_WIDTH-1:0] rd;
+    if (u == 0) begin : G_RA0
+      assign ra = {PAW'(cur_inc), PAW'(cur), PAW'(rd_bank)};
+      assign acc_x = rd[2];
+    end else begin : G_RA
+      assign ra = {PAW'(cur), PAW'(rd_bank)};
+    end
+    mem_array #(.DEPTH(BANKS), .WIDTH(ACC_DATA_WIDTH), .NW(1), .NR(NRP), .SYNC_READ(1'b0), .ZERO_INIT(1'b1)) psum (
+        .clk_i(clk_i), .we_i(sum_v && slot_dly[ADD_LAT-1] == SW'(u)), .waddr_i(PAW'(bank_dly[ADD_LAT-1])), .wmask_i(1'b1), .wdata_i(sum),
+        .re_i('1), .raddr_i(ra), .rdata_o(rd));
+    assign acc_rb[u]  = rd[0];
+    assign acc_cur[u] = rd[1];
+  end
+  always_comb for (int u = 0; u < U; u++) partial_o[u] = wr_mask[rd_bank][u] ? acc_rb[u] : '0;
 
 `ifndef SYNTHESIS
   // An add must not read a slot whose earlier add is in flight (the one at ADD_LAT-1 writes back this cycle, after the read).
