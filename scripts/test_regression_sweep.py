@@ -96,6 +96,8 @@ def test_build_config():
     assert reg.build_args("bf16", 16, 4, 5, 1) == ["FMT=bf16", "MATRIX_SIZE=16", "TILE_SIZE=4", "NUM_TEST_SETS=5", "COLLAPSE_K=1"]
     assert reg.build_args("int8", 64, 8, 3, 0) == ["FMT=int8", "MATRIX_SIZE=64", "TILE_SIZE=8", "NUM_TEST_SETS=3", "COLLAPSE_K=0", "LARGE_CODE=1"]
     assert reg.build_args("fp32", 8, 2, 5, 0, 1)[-1] == "HELD_ACCUM=1"
+    assert reg.build_args("int8", 32, 4, 5, 1, 0, 8) == ["FMT=int8", "MATRIX_SIZE=32", "TILE_SIZE=4", "NUM_TEST_SETS=5", "COLLAPSE_K=1",
+                                                        "EXTRA_FLAGS=-GWR=8"]
     env = {k: x for k, x in os.environ.items() if not k.startswith("MAKE") and k not in ("FMT", "MATRIX_SIZE", "TILE_SIZE", "NUM_TEST_SETS", "COLLAPSE_K")}
     make_n = lambda *a: subprocess.run(["make", "-s", "-n", *a], cwd=ROOT, capture_output=True, text=True, env=env)
     for f in reg.FORMATS:
@@ -105,6 +107,7 @@ def test_build_config():
     dflt = make_n("verilator").stdout
     assert "HELD_ACCUM" not in dflt  # off by default: every other point's build is unchanged
     assert "-GHELD_ACCUM=1" in make_n("verilator", *reg.build_args("fp32", 8, 2, 5, 0, 1)).stdout
+    assert "-GWR=8" in make_n("verilator", *reg.build_args("int8", 32, 4, 5, 1, 0, 8)).stdout
     assert "+define+FMT_FP32 " in dflt and "-GMATRIX_SIZE=16 -GTILE_SIZE=4 -GNUM_TEST_SETS=5 -GCOLLAPSE_K=1" in dflt, dflt[-300:]  # the bench's defaults
     assert "-GMATRIX_SIZE" not in make_n("verilator", "TOP_MODULE=TB_PE").stdout  # the sizes are TB_SystolicMesh's only
     assert make_n("verilator", "FMT=fp16").returncode != 0 and make_n("lint", "FMT=bf16 int8").returncode != 0

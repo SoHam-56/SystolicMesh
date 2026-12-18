@@ -52,6 +52,7 @@ import fourstate  # noqa: E402  4-state safe parsing: an x or z word or count fa
 
 FORMATS = ("fp32", "bf16", "int8")  # make's FMT: the build's define
 FMT, COLLAPSE, HELD = "fp32", 1, 0  # set from --format, --collapse-k and --held-accum
+WIDE = 0  # --wide-read: the result link's words per beat (TB_SystolicMesh WR), 0 for N
 
 # ---------------------------------------------------------------------------
 # Paths
@@ -87,7 +88,7 @@ def _make(tile: int, num_sets: int) -> tuple:
     """Runs `make` in the project root for one configuration; returns (stdout and stderr, wall seconds). Verilator rebuilds only on a new configuration."""
     t0 = time.time()
     target = ["vcs"] if SIM == "vcs" else []  # make's default goal is verilator
-    r = subprocess.run(["make", *target, *build_args(FMT, MATRIX_N, tile, num_sets, COLLAPSE, HELD)], cwd=ROOT, capture_output=True, text=True)
+    r = subprocess.run(["make", *target, *build_args(FMT, MATRIX_N, tile, num_sets, COLLAPSE, HELD, WIDE)], cwd=ROOT, capture_output=True, text=True)
     out = r.stdout + r.stderr
     if r.returncode != 0:
         out += f"\n{'SIMFAIL' if SIM_STARTED in out else 'BUILDFAIL'}: make exited {r.returncode}\n"  # a started simulation that stopped is not a build failure
@@ -113,10 +114,11 @@ def make_args(n: int, ck: int) -> list:
     return ["LARGE_CODE=1"] if ck == 0 and n >= 64 else []
 
 
-def build_args(fmt: str, n: int, tile: int, num_sets: int, ck: int, held: int = 0) -> list:
-    """make's variables for one configuration: the define (FMT), TB_SystolicMesh's sizes as -G overrides, the held stage, and make_args."""
+def build_args(fmt: str, n: int, tile: int, num_sets: int, ck: int, held: int = 0, wide: int = 0) -> list:
+    """make's variables for one configuration: the define (FMT), TB_SystolicMesh's sizes as -G overrides, the held stage, the result
+    link's width (WR, through EXTRA_FLAGS) and make_args."""
     return [f"FMT={fmt}", f"MATRIX_SIZE={n}", f"TILE_SIZE={tile}", f"NUM_TEST_SETS={num_sets}", f"COLLAPSE_K={ck}",
-            *([f"HELD_ACCUM={held}"] if held else []), *make_args(n, ck)]
+            *([f"HELD_ACCUM={held}"] if held else []), *([f"EXTRA_FLAGS=-GWR={wide}"] if wide else []), *make_args(n, ck)]
 
 
 # Make targets checked against their own references, not mesh_model's agreement with the RTL (a bug shared by both passes that).
@@ -507,12 +509,16 @@ def main() -> None:
     parser.add_argument("--collapse-k", type=int, choices=[0, 1], default=1,
                         help="1: full-depth arrays (the RTL default); 0: depth slices and the reduce tree")
     parser.add_argument("--held-accum", action="store_true", help="also TB_SystolicMesh's held accumulate stage (HELD_ACCUM = 1)")
+    parser.add_argument("--wide-read", type=int, default=0,
+                        help="the result link's words per beat (TB_SystolicMesh WR; default 0: N). Fewer than N: no packed sets (a packed "
+                             "set needs a lane per column, which the mesh asserts)")
     parser.add_argument("--sim", choices=("verilator", "vcs"), default="verilator", help="the simulator every test builds and runs on")
     parser.add_argument("--no-checks", action="store_true",
                         help="skip the model checks (make aril-fpu, aril-narrow, model-tests); SIENNA's gate runs them as steps")
     args = parser.parse_args()
-    global FMT, COLLAPSE, MATRIX_N, HELD, SIM, TRUTH_DUMP
+    global FMT, COLLAPSE, MATRIX_N, HELD, SIM, TRUTH_DUMP, WIDE
     FMT, COLLAPSE, MATRIX_N, HELD, SIM = args.format, args.collapse_k, args.matrix_size, int(args.held_accum), args.sim
+    WIDE = args.wide_read
     TRUTH_DUMP = os.path.join(ROOT, "VCS" if SIM == "vcs" else "Verilator", "truth_dump.txt")
     stim_format.configure(FMT, 2, COLLAPSE)
 
@@ -532,6 +538,8 @@ def main() -> None:
     else:
         run_mm, run_conv = mm_tests, conv_tests
     run_mm = [t for t in run_mm if COLLAPSE or not t.get("packed")]  # packing is collapse-k only (the mesh asserts it)
+    if WIDE and WIDE % N != 0:  # a packed set takes a lane per column: N must divide the lanes (G_NO_PACK, a_wide_packed)
+        run_mm = [t for t in run_mm if not t.get("packed")]
     run_mm = [t for t in run_mm if not (t.get("float_only") and stim_format.is_int())]  # float values beyond int8's range
 
     # Conv tests use a general 3x3 layout (2x2 below N = 9) when N is not a perfect square; see conv_tests._general_pair.
