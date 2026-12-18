@@ -10,7 +10,8 @@
 //   unpacked set: lane = e / BEATS, beat b = e % BEATS, sub = (tile col / Q) % S, Q = max(1, T / R), R = max(1, N / WIDE) rows a lane
 //   packed set:   lane = (row / BEATS) * N + col, beat b = row % BEATS, sub = (tile row / T) % S (WIDE >= N)
 //   row in the bank: rb * DEPTH_B + (b / (S*G)) * G + b % G, G = T*Q unpacked, T*T packed, DEPTH_B = BEATS / S
-// (found by search and checked on every legal N 8-64, T, WIDE 8-128 with BEATS <= 32, both packings: sienna_jobs/followup/om_rule.py).
+// (found by search and checked on every legal N 8-128, T, WIDE 8-128 with BEATS <= 512, both packings: sienna_jobs/followup/om_rule.py;
+// it holds exactly where a lane's rows fit a tile, R <= T, and has write conflicts elsewhere, e.g. N 32 T 2 WIDE 8).
 // Same timing as MeshOutputSram: a write lands at the edge; a read gives its words the next cycle with wide_valid_o.
 module MeshOutputBanked #(
     parameter int N            = 8,  // the matrix
@@ -53,8 +54,8 @@ module MeshOutputBanked #(
   function automatic bit pow2(input int v);
     return v > 0 && (v & (v - 1)) == 0;
   endfunction
-  if (!pow2(N) || !pow2(T) || !pow2(WIDE) || !pow2(RESULT_BANKS) || T > N || (N * N) % WIDE != 0 || BEATS > 64) begin : G_BAD
-    $fatal(1, "MeshOutputBanked: N %0d, T %0d, WIDE %0d and RESULT_BANKS %0d must be powers of two (T <= N, WIDE | N*N)", N, T, WIDE,
+  if (!pow2(N) || !pow2(T) || !pow2(WIDE) || !pow2(RESULT_BANKS) || T > N || (N * N) % WIDE != 0 || R > T) begin : G_BAD
+    $fatal(1, "MeshOutputBanked: N %0d, T %0d, WIDE %0d and RESULT_BANKS %0d must be powers of two (T <= N, WIDE | N*N, N / WIDE <= T)", N, T, WIDE,
            RESULT_BANKS);
   end
 
