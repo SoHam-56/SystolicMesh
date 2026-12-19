@@ -190,7 +190,11 @@ lint:
 		$(VERILATOR_FLAGS) \
 		$(addprefix $(SRC_DIR)/,$(DESIGN_FILES)) \
 		$(TB_DIR)/$(TESTBENCH)
-	@$(PYTHON) $(SRC_DIR)/../ArithmeticLibrary/scripts/declared_first.py --label "mesh $(FMT)" --top SystolicMesh $(patsubst +define+%,-D %,$(FMT_DEF)) -D SYNTHESIS $(addprefix $(SRC_DIR)/,$(DESIGN_FILES))
+	@# declared-first elaborates the mesh the bench builds (WIDE_READ N, as TB_SystolicMesh's WR 0): the top's own defaults (N 32, T 4,
+	@# WIDE_READ 1) break MeshOutputBanked's N / WIDE <= T rule (8182c8e), and every instance passes its own WIDE_READ
+	@$(PYTHON) $(SRC_DIR)/../ArithmeticLibrary/scripts/declared_first.py --label "mesh $(FMT)" --top SystolicMesh \
+		-G MATRIX_SIZE=$(MATRIX_SIZE) -G TILE_SIZE=$(TILE_SIZE) -G COLLAPSE_K=$(COLLAPSE_K) -G WIDE_READ=$(MATRIX_SIZE) \
+		$(patsubst +define+%,-D %,$(FMT_DEF)) -D SYNTHESIS $(addprefix $(SRC_DIR)/,$(DESIGN_FILES))
 	@echo "-- Lint check complete"
 
 debug: VERILATOR_FLAGS += --debug --gdbbt
