@@ -10,17 +10,17 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import regression as reg  # noqa: E402
 
 ROOT = reg.ROOT
-CHECKS = ["model-tests", "aril-fpu", "aril-narrow"]
+CHECKS = ["model-tests", "lib-fpu", "lib-narrow"]
 
 
 def test_vcs_commands():
-    """SIM=vcs: each mesh point asks regression.py for VCS (make vcs), aril-narrow runs fp32ToBf16's bench on VCS, and make -n names vcs, never verilator."""
+    """SIM=vcs: each mesh point asks regression.py for VCS (make vcs), lib-narrow runs fp32ToBf16's bench on VCS, and make -n names vcs, never verilator."""
     import copy
     spec = copy.copy(reg.SPEC)
     spec.sim = "vcs"
     a = spec.argv("bf16/N8_T2/mesh-held", None)
     assert a[-1] == "SIM=vcs" and a[:3] == ["make", "mesh-regression", "MATRIX_SIZE=8"] and reg.SPEC.argv("bf16/N8_T2/mesh-held", None) == a[:-1], a
-    assert spec.argv("aril-narrow", None) == ["make", "-C", "ArithmeticLibrary", "fp32ToBf16-check", "SIM=vcs"]
+    assert spec.argv("lib-narrow", None) == ["make", "-C", "commonLib", "fp32ToBf16-check", "SIM=vcs"]
     env = {k: x for k, x in os.environ.items() if not k.startswith("MAKE") and k != "SIM"}
     run = lambda *x: subprocess.run(["make", "-s", "-n", *x], cwd=ROOT, capture_output=True, text=True, env=env)
     r = run(*a[1:])
@@ -30,14 +30,14 @@ def test_vcs_commands():
                  "-pvalue+TB_SystolicMesh.COLLAPSE_K=0", "-pvalue+TB_SystolicMesh.HELD_ACCUM=1", "+define+ASSERT_SELFTEST", "./sim  +vcs+dumpvarsoff"):
         assert want in r.stdout, (want, r.stdout[-500:])
     assert "verilator" not in r.stdout.lower().replace("make verilator", "") and "-debug" not in r.stdout, r.stdout[-300:]
-    r = run(*spec.argv("aril-narrow", None)[1:])
+    r = run(*spec.argv("lib-narrow", None)[1:])
     assert r.returncode == 0 and "vcs -full64" in r.stdout and "verilator " not in r.stdout, r.stdout[-300:]
     r = run("regression", "SIM=vcs", "SMALL=1", f"PYTHON={sys.executable}")
     pts = [x for x in r.stdout.splitlines() if "--action point " in x]
     assert pts and all(" --sim vcs" in x for x in pts) and " --sim vcs" in r.stdout.splitlines()[-1], r.stdout[-300:]
     v = "RESULT: PASSED\nfp32ToBf16: 52 corners against their table, 7 values, 0 errors\n"
-    assert spec.verdict("aril-narrow", v, 0) == "PASS" and reg.SPEC.verdict("aril-narrow", v, 0).startswith("FAIL (no 'lint fp32ToBf16")
-    assert spec.verdict("aril-narrow", v + "FAIL: X in output word 3 of test narrow bf16\n", 0).startswith("FAIL (X in output word 3")
+    assert spec.verdict("lib-narrow", v, 0) == "PASS" and reg.SPEC.verdict("lib-narrow", v, 0).startswith("FAIL (no 'lint fp32ToBf16")
+    assert spec.verdict("lib-narrow", v + "FAIL: X in output word 3 of test narrow bf16\n", 0).startswith("FAIL (X in output word 3")
 
 
 def test_points():
@@ -74,7 +74,7 @@ def test_commands():
     assert reg.SPEC.argv("bf16/N8_T2/mesh-held", None) == ["make", "mesh-regression", "MATRIX_SIZE=8",
                                                            "REGRESSION_OPTS=--format bf16 --collapse-k 0 --tiles 2 --no-checks --held-accum --group matmul",
                                                            f"PYTHON={py}"]
-    assert reg.SPEC.argv("model-tests", None) == ["make", "model-tests", f"PYTHON={py}"] and reg.SPEC.argv("aril-narrow", None)[:2] == ["make", "aril-narrow"]
+    assert reg.SPEC.argv("model-tests", None) == ["make", "model-tests", f"PYTHON={py}"] and reg.SPEC.argv("lib-narrow", None)[:2] == ["make", "lib-narrow"]
     assert [reg.make_args(n, ck) for n, ck in ((64, 0), (64, 1), (32, 0))] == [["LARGE_CODE=1"], [], []]  # a collapse-k 0 N = 64 binary passes 2 GB
     env = {k: x for k, x in os.environ.items() if not k.startswith("MAKE")}
     big = subprocess.run(["make", "-s", "-n", "verilator", "LARGE_CODE=1"], cwd=ROOT, capture_output=True, text=True, env=env).stdout
@@ -130,10 +130,10 @@ def test_verdicts():
     assert v("fp32/N8_T2/mesh", mesh + "[x] Assertion failed in TB\n") == "FAIL (log: [x] Assertion failed in TB)"
     tests = "ALL PASS\nALL 13 PASSED\nALL 4 PASSED\nALL 3 PASSED\n"
     assert v("model-tests", tests) == "PASS" and v("model-tests", tests.replace("ALL 4 PASSED\n", "")) == "FAIL (3 of 4 model test files passed)"
-    assert v("aril-fpu", "RESULT: PASSED\n") == "PASS" and v("aril-fpu", "done\n") == "FAIL (no 'RESULT: PASSED')"
+    assert v("lib-fpu", "RESULT: PASSED\n") == "PASS" and v("lib-fpu", "done\n") == "FAIL (no 'RESULT: PASSED')"
     narrow = ("fp32ToBf16: 40 corners against their table, 1196608 values against round to nearest even (tie sweep 196608, random 1000000), 0 errors\n"
               "RESULT: PASSED\nlint fp32ToBf16: 0 warnings, 0 errors\n")
-    assert v("aril-narrow", narrow) == "PASS" and v("aril-narrow", narrow + "RESULT: FAILED\n").startswith("FAIL")
+    assert v("lib-narrow", narrow) == "PASS" and v("lib-narrow", narrow + "RESULT: FAILED\n").startswith("FAIL")
 
 
 def test_regression_target():

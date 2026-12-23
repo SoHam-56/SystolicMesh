@@ -12,7 +12,7 @@ of one configuration share one build: Verilator rebuilds only when the configura
 
 Execution order
 ---------------
-  first the model checks (make aril-fpu, aril-narrow, model-tests), each against its own reference
+  first the model checks (make lib-fpu, lib-narrow, model-tests), each against its own reference
   for each tile T:
       for each matmul test: write .mem files, make FMT=f MATRIX_SIZE=N TILE_SIZE=T NUM_TEST_SETS=MATMUL_NUM_SETS COLLAPSE_K=ck
       for each conv test:   the same with CONV_NUM_SETS (the first test of each builds, the rest only simulate)
@@ -46,8 +46,8 @@ from conv_tests import CONV_NUM_SETS, CONV_TESTS  # noqa: E402
 from matmul_tests import MATMUL_NUM_SETS, MATMUL_TESTS, pow2_tile_sizes  # noqa: E402
 import stim_format  # noqa: E402
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "ArithmeticLibrary", "models"))
-import truth  # noqa: E402  AriL's true-function gate: the mesh's sums against the float64 sum of its operands
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "commonLib", "Arithmetic", "models"))
+import truth  # noqa: E402  the library's true-function gate: the mesh's sums against the float64 sum of its operands
 import fourstate  # noqa: E402  4-state safe parsing: an x or z word or count fails its test by name
 
 FORMATS = ("fp32", "bf16", "int8")  # make's FMT: the build's define
@@ -122,7 +122,7 @@ def build_args(fmt: str, n: int, tile: int, num_sets: int, ck: int, held: int = 
 
 
 # Make targets checked against their own references, not mesh_model's agreement with the RTL (a bug shared by both passes that).
-MODEL_CHECKS = ("aril-fpu", "aril-narrow", "model-tests")
+MODEL_CHECKS = ("lib-fpu", "lib-narrow", "model-tests")
 
 
 def _run_checks() -> list:
@@ -514,7 +514,7 @@ def main() -> None:
                              "set needs a lane per column, which the mesh asserts)")
     parser.add_argument("--sim", choices=("verilator", "vcs"), default="verilator", help="the simulator every test builds and runs on")
     parser.add_argument("--no-checks", action="store_true",
-                        help="skip the model checks (make aril-fpu, aril-narrow, model-tests); SIENNA's gate runs them as steps")
+                        help="skip the model checks (make lib-fpu, lib-narrow, model-tests); SIENNA's gate runs them as steps")
     args = parser.parse_args()
     global FMT, COLLAPSE, MATRIX_N, HELD, SIM, TRUTH_DUMP, WIDE
     FMT, COLLAPSE, MATRIX_N, HELD, SIM = args.format, args.collapse_k, args.matrix_size, int(args.held_accum), args.sim
@@ -653,14 +653,14 @@ def main() -> None:
 def _engine():
     """The library's make regression engine, under its own name (SIENNA and GPNAE each have a regression.py too)."""
     import importlib.util
-    s = importlib.util.spec_from_file_location("aril_regress", os.path.join(ROOT, "ArithmeticLibrary", "scripts", "regress.py"))
+    s = importlib.util.spec_from_file_location("lib_regress", os.path.join(ROOT, "commonLib", "scripts", "regress.py"))
     m = importlib.util.module_from_spec(s)
     s.loader.exec_module(m)
     return m
 
 
 regress = _engine()
-MODEL_CHECKS = ("model-tests", "aril-fpu", "aril-narrow")  # against their own references, format-independent
+MODEL_CHECKS = ("model-tests", "lib-fpu", "lib-narrow")  # against their own references, format-independent
 MODEL_TEST_FILES = 4  # model-tests' scripts, each ends 'ALL PASS' or 'ALL <n> PASSED'
 
 
@@ -691,8 +691,8 @@ class MeshSpec(regress.Spec):
 
     def argv(self, name, opts):
         p, vcs = self.parse(name), ["SIM=vcs"] if self.sim == "vcs" else []
-        if p["kind"] == "aril-narrow" and self.sim == "vcs":  # fp32ToBf16's bench on VCS; its VCS lint is ArithmeticLibrary's own lint point
-            return ["make", "-C", "ArithmeticLibrary", "fp32ToBf16-check", "SIM=vcs"]
+        if p["kind"] == "lib-narrow" and self.sim == "vcs":  # fp32ToBf16's bench on VCS; its VCS lint is commonLib's own lint point
+            return ["make", "-C", "commonLib", "fp32ToBf16-check", "SIM=vcs"]
         if p["kind"] != "mesh":
             return ["make", p["kind"]] + ([f"PYTHON={sys.executable}"] if p["kind"] == "model-tests" else [])
         held = " --held-accum --group matmul" if p["held"] else ""  # the held stage runs in mm_accum, a matmul test
@@ -707,9 +707,9 @@ class MeshSpec(regress.Spec):
         if name == "model-tests":
             n = len(re.findall(r"^ALL (?:PASS|\d+ PASSED)$", text, re.M))
             return "PASS" if n == MODEL_TEST_FILES else f"FAIL ({n} of {MODEL_TEST_FILES} model test files passed)"
-        if name == "aril-fpu":
+        if name == "lib-fpu":
             return regress.marker_verdict(text, rc, (r"^RESULT: PASSED",), (r"RESULT: FAILED",))
-        if name == "aril-narrow":  # under VCS the bench without Verilator's lint line
+        if name == "lib-narrow":  # under VCS the bench without Verilator's lint line
             lint = () if self.sim == "vcs" else (r"^lint fp32ToBf16: 0 warnings, 0 errors$",)
             return regress.marker_verdict(text, rc, (r"^RESULT: PASSED", r"^fp32ToBf16: \d+ corners .* 0 errors") + lint, (r"RESULT: FAILED",))
         s, m = re.findall(r"^\s*Simulations\s*:\s*(\d+)\s*$", text, re.M), re.findall(r"^\s*Passed\s*:\s*(\d+)\s*$", text, re.M)

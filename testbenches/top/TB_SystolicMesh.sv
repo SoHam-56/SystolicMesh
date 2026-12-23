@@ -15,10 +15,10 @@ module TB_SystolicMesh #(
     parameter int ACC_BANKS    = 4
 );
 
-  // The format is the build's define, through sienna_fmt_pkg.
-  localparam int DATA_WIDTH = sienna_fmt_pkg::DATA_WIDTH;  // operand words
-  localparam int ACC_DATA_WIDTH = sienna_fmt_pkg::ACC_DATA_WIDTH;  // bias words and the reducers' sums
-  localparam int RESULT_DATA_WIDTH = sienna_fmt_pkg::RESULT_DATA_WIDTH;  // result words
+  // The format is the build's define, through fmt_pkg.
+  localparam int DATA_WIDTH = fmt_pkg::DATA_WIDTH;  // operand words
+  localparam int ACC_DATA_WIDTH = fmt_pkg::ACC_DATA_WIDTH;  // bias words and the reducers' sums
+  localparam int RESULT_DATA_WIDTH = fmt_pkg::RESULT_DATA_WIDTH;  // result words
   localparam CLK_PERIOD = 10;
 
   localparam SRAM_SIZE = MATRIX_SIZE * MATRIX_SIZE;
@@ -928,7 +928,7 @@ module TB_SystolicMesh #(
     // The stage must reach the hazard where it exists (K < ADD_LATENCY + 1) and cannot elsewhere: a stimulus that stops reaching it fails.
     early = dut.ROW[0].COL[0].DEPTH[0].S.tile.early_passes - early0;
     $display("  [Held] %0d continuing passes ready under ADD_LATENCY + 1 cycles after the previous launch", early);
-    if (COLLAPSE_K == 0 && TILE_SIZE < sienna_fmt_pkg::ADD_LATENCY + 1) begin
+    if (COLLAPSE_K == 0 && TILE_SIZE < fmt_pkg::ADD_LATENCY + 1) begin
       if (early == 0) begin
         $display("  [FAIL] Held accumulate: no continuing pass was ready early, so the stage no longer reaches the K < ADD_LATENCY + 1 hazard");
         sets_failed++;
@@ -960,8 +960,8 @@ module TB_SystolicMesh #(
     $display(" Tile Size:      %0d x %0d", TILE_SIZE, TILE_SIZE);
     $display(" Tiles in mesh:  %0d x %0d", MATRIX_SIZE / TILE_SIZE, MATRIX_SIZE / TILE_SIZE);
     $display(" Sets to Run:    %0d", NUM_TEST_SETS);
-    $display(" Format:         EXP_W=%0d MAN_W=%0d, %0d-bit operands, %0d-bit bias, %0d-bit results", sienna_fmt_pkg::EXPONENT_WIDTH,
-             sienna_fmt_pkg::MANTISSA_WIDTH, DATA_WIDTH, ACC_DATA_WIDTH, RESULT_DATA_WIDTH);
+    $display(" Format:         EXP_W=%0d MAN_W=%0d, %0d-bit operands, %0d-bit bias, %0d-bit results", fmt_pkg::EXPONENT_WIDTH,
+             fmt_pkg::MANTISSA_WIDTH, DATA_WIDTH, ACC_DATA_WIDTH, RESULT_DATA_WIDTH);
     $display(" Result link:    %0d words per beat, %0d beats per set, %0d slots, %0d%% stalls", WIDE_READ, BEATS, res_slots,
              stall_pct);
     $display(" Compare:        bit-exact against mesh_model (a diagnostic, still required); regression.py gates on the true function");

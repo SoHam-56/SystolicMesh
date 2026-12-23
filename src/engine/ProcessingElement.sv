@@ -6,32 +6,32 @@
 module ProcessingElement #(
     parameter int K          = 4,  // products per set
     parameter int BANKS      = 3,  // sets held at once: one accumulating, the older ones finishing or being read
-    parameter int U          = (K < sienna_fmt_pkg::ADD_LATENCY + 1) ? K : sienna_fmt_pkg::ADD_LATENCY + 1,  // partial sums per set: the adder latency plus one
+    parameter int U          = (K < fmt_pkg::ADD_LATENCY + 1) ? K : fmt_pkg::ADD_LATENCY + 1,  // partial sums per set: the adder latency plus one
     parameter int BW         = (BANKS > 1) ? $clog2(BANKS) : 1,
     parameter int COL        = 0  // this PE's column in the whole mesh: its packed block is COL / (K >> pack)
 ) (
     input  logic                         clk_i,
     input  logic                         rstn_i,
-    input  logic [sienna_fmt_pkg::DATA_WIDTH-1:0] a_i,
-    input  logic [sienna_fmt_pkg::DATA_WIDTH-1:0] b_i,
+    input  logic [fmt_pkg::DATA_WIDTH-1:0] a_i,
+    input  logic [fmt_pkg::DATA_WIDTH-1:0] b_i,
     input  logic                         v_i,
     input  logic                         fresh_i,     // with v_i: this pass starts a set, its first U counted products add to 0
     input  logic                         more_i,      // with v_i: another pass of the same set follows this one
     input  logic [                  2:0] pack_i,      // with v_i: the set's pack shift; 0 is an unpacked set
-    output logic [sienna_fmt_pkg::DATA_WIDTH-1:0] a_o,
-    output logic [sienna_fmt_pkg::DATA_WIDTH-1:0] b_o,
+    output logic [fmt_pkg::DATA_WIDTH-1:0] a_o,
+    output logic [fmt_pkg::DATA_WIDTH-1:0] b_o,
     output logic                         v_o,
     output logic                         fresh_o,
     output logic                         more_o,
     output logic [                  2:0] pack_o,
-    output logic [U-1:0][sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] partial_o,   // the oldest unreleased bank's partial sums; a slot no product reached reads +0
+    output logic [U-1:0][fmt_pkg::ACC_DATA_WIDTH-1:0] partial_o,   // the oldest unreleased bank's partial sums; a slot no product reached reads +0
     input  logic                         release_i,   // the reader is done with that bank
     output logic [            BANKS-1:0] final_o      // per bank: a finished set, all adds written back
 );
-  localparam int DATA_WIDTH = sienna_fmt_pkg::DATA_WIDTH;  // operands
-  localparam int ACC_DATA_WIDTH = sienna_fmt_pkg::ACC_DATA_WIDTH;  // products and sums
-  localparam int ADD_LAT = sienna_fmt_pkg::ADD_LATENCY;  // fmt_add MESH: valid_i at t, done_o at t+ADD_LAT
-  localparam int MUL_LAT = sienna_fmt_pkg::MUL_LATENCY;  // fmt_mul MESH: valid_i at t, done_o at t+MUL_LAT (the mesh product's latency)
+  localparam int DATA_WIDTH = fmt_pkg::DATA_WIDTH;  // operands
+  localparam int ACC_DATA_WIDTH = fmt_pkg::ACC_DATA_WIDTH;  // products and sums
+  localparam int ADD_LAT = fmt_pkg::ADD_LATENCY;  // fmt_add MESH: valid_i at t, done_o at t+ADD_LAT
+  localparam int MUL_LAT = fmt_pkg::MUL_LATENCY;  // fmt_mul MESH: valid_i at t, done_o at t+MUL_LAT (the mesh product's latency)
   localparam int S = ADD_LAT + 1;  // a slot is read again S cycles after its add issues, one after the write-back
   localparam int SW = (U > 1) ? $clog2(U) : 1;
   localparam int CW = $clog2(K + 1);
@@ -274,7 +274,7 @@ module ProcessingElement #(
     end else begin : G_RA
       assign ra = {PAW'(cur), PAW'(rd_bank)};
     end
-    mem_array #(.DEPTH(BANKS), .WIDTH(ACC_DATA_WIDTH), .NW(1), .NR(NRP), .SYNC_READ(1'b0), .ZERO_INIT(1'b1)) psum (
+    ram_mwnr #(.DEPTH(BANKS), .WIDTH(ACC_DATA_WIDTH), .NW(1), .NR(NRP), .SYNC_READ(1'b0), .ZERO_INIT(1'b1)) psum (
         .clk_i(clk_i), .we_i(sum_v && slot_dly[ADD_LAT-1] == SW'(u)), .waddr_i(PAW'(bank_dly[ADD_LAT-1])), .wmask_i(1'b1), .wdata_i(sum),
         .re_i('1), .raddr_i(ra), .rdata_o(rd));
     assign acc_rb[u]  = rd[0];

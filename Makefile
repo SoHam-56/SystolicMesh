@@ -3,9 +3,9 @@ SRC_DIR = $(PRJ_DIR)/src
 TB_DIR = $(PRJ_DIR)/testbenches
 
 # FMT ?= fp32 (fp32, bf16 or int8; anything else stops make) picks the build's define, FMT_DEF = +define+FMT_<FMT>.
-include $(PRJ_DIR)/ArithmeticLibrary/scripts/fmt.mk
-# SIM ?= verilator, or vcs (ArithmeticLibrary's sim.mk: plain VCS builds; TRACE=1, XPROP=1, RANDINIT=1); make vcs runs TB_SystolicMesh on VCS.
-include $(PRJ_DIR)/ArithmeticLibrary/scripts/sim.mk
+include $(PRJ_DIR)/commonLib/scripts/fmt.mk
+# SIM ?= verilator, or vcs (commonLib's sim.mk: plain VCS builds; TRACE=1, XPROP=1, RANDINIT=1); make vcs runs TB_SystolicMesh on VCS.
+include $(PRJ_DIR)/commonLib/scripts/sim.mk
 
 # Toolchain
 VERILATOR = verilator
@@ -28,11 +28,13 @@ PYTHON            ?= python3
 _FAST_FLAG = $(if $(filter 1,$(FAST)),--fast)
 
 DESIGN_FILES = \
-  ../ArithmeticLibrary/src/fmt/sienna_fmt_pkg.sv \
-  ../ArithmeticLibrary/src/credit/credit_link_if.sv \
-  ../ArithmeticLibrary/src/credit/credit_counter.sv \
-  ../ArithmeticLibrary/src/credit/credit_link_checker.sv \
-  ../ArithmeticLibrary/src/mem/mem_array.sv \
+  ../commonLib/Arithmetic/src/fmt/fmt_pkg.sv \
+  ../commonLib/Credit/src/credit_link_if.sv \
+  ../commonLib/Credit/src/credit_counter.sv \
+  ../commonLib/Credit/src/credit_link_checker.sv \
+  ../commonLib/Memory/src/ram/ram_mwnr.sv \
+  ../commonLib/Memory/src/ram/ram_1rw_sync.sv \
+  ../commonLib/Memory/src/ram/ram_1w1r_sync.sv \
   mem/row_writer.sv \
   top/SystolicMesh.sv \
   top/SystolicArray.sv \
@@ -40,20 +42,20 @@ DESIGN_FILES = \
   mem/MeshOutputBanked.sv \
   engine/AccumulationUnit.sv \
   engine/ProcessingElement.sv \
-  ../ArithmeticLibrary/src/fmt/fmt_mul.sv \
-  ../ArithmeticLibrary/src/fmt/fmt_add.sv \
-  ../ArithmeticLibrary/src/multipliers/R4Booth.sv \
-  ../ArithmeticLibrary/src/multipliers/karatsubaUnsigned.sv \
-  ../ArithmeticLibrary/src/multipliers/fp32Multiplier.sv \
-  ../ArithmeticLibrary/src/multipliers/bf16Multiplier.sv \
-  ../ArithmeticLibrary/src/multipliers/bf16WideMultiplier.sv \
-  ../ArithmeticLibrary/src/multipliers/intMulPipe.sv \
-  ../ArithmeticLibrary/src/multipliers/int8Multiplier.sv \
-  ../ArithmeticLibrary/src/converters/fp32ToBf16.sv \
-  ../ArithmeticLibrary/src/adders/LZC.sv \
-  ../ArithmeticLibrary/src/adders/fp32Adder.sv \
-  ../ArithmeticLibrary/src/adders/bf16Adder.sv \
-  ../ArithmeticLibrary/src/adders/int32Adder.sv
+  ../commonLib/Arithmetic/src/fmt/fmt_mul.sv \
+  ../commonLib/Arithmetic/src/fmt/fmt_add.sv \
+  ../commonLib/Arithmetic/src/multipliers/R4Booth.sv \
+  ../commonLib/Arithmetic/src/multipliers/karatsubaUnsigned.sv \
+  ../commonLib/Arithmetic/src/multipliers/fp32Multiplier.sv \
+  ../commonLib/Arithmetic/src/multipliers/bf16Multiplier.sv \
+  ../commonLib/Arithmetic/src/multipliers/bf16WideMultiplier.sv \
+  ../commonLib/Arithmetic/src/multipliers/intMulPipe.sv \
+  ../commonLib/Arithmetic/src/multipliers/int8Multiplier.sv \
+  ../commonLib/Arithmetic/src/converters/fp32ToBf16.sv \
+  ../commonLib/Arithmetic/src/adders/LZC.sv \
+  ../commonLib/Arithmetic/src/adders/fp32Adder.sv \
+  ../commonLib/Arithmetic/src/adders/bf16Adder.sv \
+  ../commonLib/Arithmetic/src/adders/int32Adder.sv
 
 TOP_MODULE = TB_SystolicMesh
 # TB_SystolicMesh is the top bench (testbenches/top); TB_PE, TB_PE_pack and TB_SystolicArray are unit benches (testbenches/units)
@@ -192,7 +194,7 @@ lint:
 		$(TB_DIR)/$(TESTBENCH)
 	@# declared-first elaborates the mesh the bench builds (WIDE_READ N, as TB_SystolicMesh's WR 0): the top's own defaults (N 32, T 4,
 	@# WIDE_READ 1) break MeshOutputBanked's N / WIDE <= T rule (8182c8e), and every instance passes its own WIDE_READ
-	@$(PYTHON) $(SRC_DIR)/../ArithmeticLibrary/scripts/declared_first.py --label "mesh $(FMT)" --top SystolicMesh \
+	@$(PYTHON) $(SRC_DIR)/../commonLib/scripts/declared_first.py --label "mesh $(FMT)" --top SystolicMesh \
 		-G MATRIX_SIZE=$(MATRIX_SIZE) -G TILE_SIZE=$(TILE_SIZE) -G COLLAPSE_K=$(COLLAPSE_K) -G WIDE_READ=$(MATRIX_SIZE) \
 		$(patsubst +define+%,-D %,$(FMT_DEF)) -D SYNTHESIS $(addprefix $(SRC_DIR)/,$(DESIGN_FILES))
 	@echo "-- Lint check complete"
@@ -203,13 +205,13 @@ debug: verilator
 perf: VERILATOR_FLAGS += --stats --profile-cfuncs
 perf: verilator
 
-# check-fmt: no RTL outside the allowlist (the package, the Fmt wrappers, the AriL units) names a precision; C4: a planted EXP_W must fail it.
-FMT_ALLOW = ^ArithmeticLibrary/src/(fmt|adders|multipliers|converters|dividers|quantized)/.*$$
+# check-fmt: no RTL outside the allowlist (the package, the Fmt wrappers, the library units) names a precision; C4: a planted EXP_W must fail it.
+FMT_ALLOW = ^commonLib/Arithmetic/src/(fmt|adders|multipliers|converters|dividers|quantized)/.*$$
 check-fmt:
-	@bash $(PRJ_DIR)/ArithmeticLibrary/scripts/check_fmt.sh $(PRJ_DIR) '$(FMT_ALLOW)' && echo "check-fmt OK: the tree passes" || { echo "check-fmt FAIL: the tree"; exit 1; }
+	@bash $(PRJ_DIR)/commonLib/scripts/check_fmt.sh $(PRJ_DIR) '$(FMT_ALLOW)' && echo "check-fmt OK: the tree passes" || { echo "check-fmt FAIL: the tree"; exit 1; }
 	@t=$$(mktemp -d); mkdir -p $$t/src/top; cp $(SRC_DIR)/top/SystolicMesh.sv $$t/src/top/; \
 	sed -i 's/^endmodule/  localparam int EXP_W = 8;\nendmodule/' $$t/src/top/SystolicMesh.sv; \
-	if bash $(PRJ_DIR)/ArithmeticLibrary/scripts/check_fmt.sh $$t '$(FMT_ALLOW)' > $$t/c4.log; then echo "check-fmt FAIL: C4 planted EXP_W passed"; exit 1; \
+	if bash $(PRJ_DIR)/commonLib/scripts/check_fmt.sh $$t '$(FMT_ALLOW)' > $$t/c4.log; then echo "check-fmt FAIL: C4 planted EXP_W passed"; exit 1; \
 	elif ! /usr/bin/grep -q '^check-fmt: 1 RTL files outside the allowlist, 1 naming a precision$$' $$t/c4.log; then echo "check-fmt FAIL: C4 failed for another reason"; cat $$t/c4.log; exit 1; \
 	else echo "check-fmt OK: C4 planted EXP_W in SystolicMesh.sv fails"; fi; rm -rf $$t
 
@@ -238,11 +240,11 @@ mesh-regression:
 		$(REGRESSION_OPTS)$(if $(filter vcs,$(SIM)), --sim vcs)
 
 # Checks against their own references (hand corners, an integer RNE, float64), which a rounding bug shared by an RTL unit and its model fails.
-aril-fpu:
-	$(MAKE) -C $(PRJ_DIR)/ArithmeticLibrary common-fpu
+lib-fpu:
+	$(MAKE) -C $(PRJ_DIR)/commonLib common-fpu
 
-aril-narrow:
-	$(MAKE) -C $(PRJ_DIR)/ArithmeticLibrary fp32ToBf16-check fp32ToBf16-lint
+lib-narrow:
+	$(MAKE) -C $(PRJ_DIR)/commonLib fp32ToBf16-check fp32ToBf16-lint
 
 model-tests:
 	cd $(PRJ_DIR) && $(PYTHON) scripts/test_mesh_model_packed.py && $(PYTHON) scripts/test_stim_format.py && $(PYTHON) scripts/test_regression_parse.py && $(PYTHON) scripts/test_regression_sweep.py
@@ -285,5 +287,5 @@ regression: $(addprefix regression/,$(REG_POINTS))
 regression-summary:
 	@$(REG_SUMMARY)$(if $(REG_RUN), --run $(REG_RUN))
 
-.PHONY: default help help-debug verilator vcs wave lint debug perf clean mesh-regression regression regression-summary aril-fpu aril-narrow model-tests check-fmt \
+.PHONY: default help help-debug verilator vcs wave lint debug perf clean mesh-regression regression regression-summary lib-fpu lib-narrow model-tests check-fmt \
         check-hier

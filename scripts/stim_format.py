@@ -9,8 +9,8 @@ import mesh_model
 from mesh_model import fpu
 
 FORMAT, TILE, COLLAPSE_K = "fp32", 4, 1
-INT_FORMATS = {"int8": (8, 32)}  # operand bits, result bits (sienna_fmt_pkg::out_w)
-BIAS_DIGITS = 8  # sienna_fmt_pkg::acc_w = 32 in every format
+INT_FORMATS = {"int8": (8, 32)}  # operand bits, result bits (fmt_pkg::out_w)
+BIAS_DIGITS = 8  # fmt_pkg::acc_w = 32 in every format
 
 
 def configure(fmt: str, tile: int, collapse_k: int) -> None:

@@ -1,6 +1,6 @@
 `timescale 1ns / 100ps
 
-// Turns a write of WW contiguous words at a word address into mem_array row-port drives: WW at or above ROW_WORDS lands as WW / ROW_WORDS whole
+// Turns a write of WW contiguous words at a word address into ram_mwnr row-port drives: WW at or above ROW_WORDS lands as WW / ROW_WORDS whole
 // rows, below it as one row under a word mask. The word address must be a multiple of WW; WW and ROW_WORDS must divide each other.
 module row_writer #(
     parameter int ROW_WORDS = 16,

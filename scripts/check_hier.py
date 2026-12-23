@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hierarchy check: at each define and mesh mode the AriL units elaborated under SystolicMesh are exactly that precision's; args: --files DESIGN_FILES."""
+"""Hierarchy check: at each define and mesh mode the library units elaborated under SystolicMesh are exactly that precision's; args: --files DESIGN_FILES."""
 import argparse
 import json
 import os
@@ -8,7 +8,7 @@ import sys
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))  # the SystolicMesh repository
-UNITS = {  # every arithmetic unit of ArithmeticLibrary: per-format units, the generic integer units and the int8-only units
+UNITS = {  # every arithmetic unit of commonLib: per-format units, the generic integer units and the int8-only units
     "fp32Multiplier", "fp32Adder", "fp32Divider", "bf16Multiplier", "bf16Adder", "bf16WideMultiplier", "fp32ToBf16",
     "int8Multiplier", "int16Multiplier", "int24Multiplier", "int32Adder", "intMultiplier", "intAdder", "int8Requantizer", "int8QuantizedAdder",
 }

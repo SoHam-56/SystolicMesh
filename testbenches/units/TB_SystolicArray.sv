@@ -9,9 +9,9 @@ module TB_SystolicArray #(
     parameter int NSETS    = 8,
     parameter int READ_GAP = 0  // idle cycles the reader waits before each set, to exercise back-pressure
 );
-  localparam int DW = sienna_fmt_pkg::DATA_WIDTH, ACC_W = sienna_fmt_pkg::ACC_DATA_WIDTH;
-  localparam bit IS_INT = sienna_fmt_pkg::EXPONENT_WIDTH == 0;  // the bench's own encoder and decoder
-  localparam int U = (K < sienna_fmt_pkg::ADD_LATENCY + 1) ? K : sienna_fmt_pkg::ADD_LATENCY + 1;
+  localparam int DW = fmt_pkg::DATA_WIDTH, ACC_W = fmt_pkg::ACC_DATA_WIDTH;
+  localparam bit IS_INT = fmt_pkg::EXPONENT_WIDTH == 0;  // the bench's own encoder and decoder
+  localparam int U = (K < fmt_pkg::ADD_LATENCY + 1) ? K : fmt_pkg::ADD_LATENCY + 1;
 
   logic clk = 0, rstn = 0;
   always #5 clk = ~clk;

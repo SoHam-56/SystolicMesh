@@ -12,13 +12,13 @@ module pe_pack_bench #(
     output int   checked_o,
     output int   nonzero_o  // expected slots that are not zero: a float bench of zeros checks nothing
 );
-  localparam int DW = sienna_fmt_pkg::DATA_WIDTH;
-  localparam int ACC_W = sienna_fmt_pkg::ACC_DATA_WIDTH;
-  localparam int MAN_W = sienna_fmt_pkg::MANTISSA_WIDTH;  // the bench's own encoder; the PE never sees the format
-  localparam int ADD1 = sienna_fmt_pkg::ADD_LATENCY + 1;
+  localparam int DW = fmt_pkg::DATA_WIDTH;
+  localparam int ACC_W = fmt_pkg::ACC_DATA_WIDTH;
+  localparam int MAN_W = fmt_pkg::MANTISSA_WIDTH;  // the bench's own encoder; the PE never sees the format
+  localparam int ADD1 = fmt_pkg::ADD_LATENCY + 1;
   localparam int U = (K < ADD1) ? K : ADD1;
   localparam int BANKS = 3, BW = 2, LGK = $clog2(K);
-  localparam bit IS_INT = sienna_fmt_pkg::EXPONENT_WIDTH == 0;
+  localparam bit IS_INT = fmt_pkg::EXPONENT_WIDTH == 0;
 
   logic clk = 0, rstn = 0;
   always #5 clk = ~clk;
@@ -141,7 +141,7 @@ module pe_pack_bench #(
                   if (want[s][p][u] != '0) nonzero_o++;
                   if (part[p][u] !== want[s][p][u]) begin
                     errs_o++;
-                    if (errs_o <= 20) $display("[FAIL] %s set %0d shift %0d PE %0d slot %0d: got %h, want %h", sienna_fmt_pkg::FORMAT_NAME, s,
+                    if (errs_o <= 20) $display("[FAIL] %s set %0d shift %0d PE %0d slot %0d: got %h, want %h", fmt_pkg::FORMAT_NAME, s,
                                                sh[s], p, u, part[p][u], want[s][p][u]);
                   end
                 end
@@ -155,7 +155,7 @@ module pe_pack_bench #(
       end
       begin : watchdog
         repeat (40000) @(posedge clk);
-        $display("[FATAL] pe_pack_bench %s timeout", sienna_fmt_pkg::FORMAT_NAME);
+        $display("[FATAL] pe_pack_bench %s timeout", fmt_pkg::FORMAT_NAME);
         $finish;
       end
     join_any
@@ -163,11 +163,11 @@ module pe_pack_bench #(
     for (int p = 0; p < NP; p++)
       if (muls[p] != want_muls[p]) begin
         errs_o++;
-        $display("[FAIL] %s PE %0d issued %0d multiplies, want %0d", sienna_fmt_pkg::FORMAT_NAME, p, muls[p], want_muls[p]);
+        $display("[FAIL] %s PE %0d issued %0d multiplies, want %0d", fmt_pkg::FORMAT_NAME, p, muls[p], want_muls[p]);
       end
     if (pass_errs != 0) begin
       errs_o++;
-      $display("[FAIL] %s pack_o was not pack_i delayed one cycle (%0d cycles)", sienna_fmt_pkg::FORMAT_NAME, pass_errs);
+      $display("[FAIL] %s pack_o was not pack_i delayed one cycle (%0d cycles)", fmt_pkg::FORMAT_NAME, pass_errs);
     end
     done_o = 1;
   end
@@ -175,17 +175,17 @@ endmodule
 
 // ProcessingElement under packing in the build's format, every shift: fp32 and bf16 K = 16 over 4 PEs (U = 6), int8 K = 8 over 3 (U = 2).
 module TB_PE_pack;
-  localparam bit IS_INT = sienna_fmt_pkg::EXPONENT_WIDTH == 0;
+  localparam bit IS_INT = fmt_pkg::EXPONENT_WIDTH == 0;
   localparam int FLOAT_K = 16;  // B's float benches' K: each drew 2 * FLOAT_K * NSETS operands before the next one
   localparam int K = IS_INT ? 8 : FLOAT_K, NP = IS_INT ? 3 : 4, NSETS = 30;
-  localparam int U = (K < sienna_fmt_pkg::ADD_LATENCY + 1) ? K : sienna_fmt_pkg::ADD_LATENCY + 1;
+  localparam int U = (K < fmt_pkg::ADD_LATENCY + 1) ? K : fmt_pkg::ADD_LATENCY + 1;
   logic d;
   int e, c, z;
-  localparam int SKIP = IS_INT ? 2 * (2 * FLOAT_K * NSETS) : (sienna_fmt_pkg::DATA_WIDTH == 16) ? 2 * FLOAT_K * NSETS : 0;  // B's order: fp32, bf16, int8
+  localparam int SKIP = IS_INT ? 2 * (2 * FLOAT_K * NSETS) : (fmt_pkg::DATA_WIDTH == 16) ? 2 * FLOAT_K * NSETS : 0;  // B's order: fp32, bf16, int8
   pe_pack_bench #(.K(K), .NP(NP), .NSETS(NSETS), .SKIP(SKIP)) X (.done_o(d), .errs_o(e), .checked_o(c), .nonzero_o(z));
   initial begin
     wait (d);
-    $display("TB_PE_pack: %s %0d slots (%0d nonzero) %0d errors", sienna_fmt_pkg::FORMAT_NAME, c, z, e);
+    $display("TB_PE_pack: %s %0d slots (%0d nonzero) %0d errors", fmt_pkg::FORMAT_NAME, c, z, e);
     if (e == 0 && c == NSETS * NP * U && z * 2 > c) $display("RESULT: PASSED");
     else $display("RESULT: FAILED");
     $finish;

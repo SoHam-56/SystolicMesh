@@ -22,24 +22,24 @@ module AccumulationUnit #(
     input logic start_i,  // read the arrays' oldest final set now
     input logic [RBW-1:0] out_bank_i,  // result bank this set is written to
     input logic pack_i,  // at start: the set is packed (its walk shifts columns, not rows)
-    input logic [P-1:0][sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] tile_data_i,  // partials, bias and the tree: the accumulator's width
-    input logic [N-1:0][sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] bias_i,  // at start: the set's bias for this tile's N columns, zero for none
-    output logic [sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] bias_word_o,  // bias of the pixel read last cycle, one of the P inputs
+    input logic [P-1:0][fmt_pkg::ACC_DATA_WIDTH-1:0] tile_data_i,  // partials, bias and the tree: the accumulator's width
+    input logic [N-1:0][fmt_pkg::ACC_DATA_WIDTH-1:0] bias_i,  // at start: the set's bias for this tile's N columns, zero for none
+    output logic [fmt_pkg::ACC_DATA_WIDTH-1:0] bias_word_o,  // bias of the pixel read last cycle, one of the P inputs
     output logic rd_en_o,
     output logic [$clog2(N*N)-1:0] rd_addr_o,
     output logic read_done_o,  // one cycle: the last pixel was read, the arrays may release the set
     output logic ready_o,  // not reading; a start is taken
     output logic write_en_o,
     output logic [31:0] write_addr_o,  // includes the result bank offset
-    output logic [sienna_fmt_pkg::RESULT_DATA_WIDTH-1:0] write_data_o,  // the result word: narrowed where it is narrower than the sum
+    output logic [fmt_pkg::RESULT_DATA_WIDTH-1:0] write_data_o,  // the result word: narrowed where it is narrower than the sum
     output logic written_o,  // one cycle: the last pixel of a set was written
     output logic busy_o  // reading, or pixels still in the tree
 );
   localparam int PIXELS = N * N;
   localparam int PW = (PIXELS > 1) ? $clog2(PIXELS) : 1;
-  localparam int ACC_DATA_WIDTH = sienna_fmt_pkg::ACC_DATA_WIDTH;
-  localparam int RESULT_DATA_WIDTH = sienna_fmt_pkg::RESULT_DATA_WIDTH;
-  localparam int ADD_LAT = sienna_fmt_pkg::ADD_LATENCY;  // fmt_add MESH: valid_i at t, done_o at t+ADD_LAT
+  localparam int ACC_DATA_WIDTH = fmt_pkg::ACC_DATA_WIDTH;
+  localparam int RESULT_DATA_WIDTH = fmt_pkg::RESULT_DATA_WIDTH;
+  localparam int ADD_LAT = fmt_pkg::ADD_LATENCY;  // fmt_add MESH: valid_i at t, done_o at t+ADD_LAT
   localparam int LEVELS = $clog2(P);  // adder levels; 0 when there is one partial
   localparam int RD_LAT = (PW <= 6) ? 1 : (PW + 5) / 6;  // the arrays' read: one cycle per 64:1 select stage (SystolicArray's RD_LAT, the same rule)
   localparam int BD = (RD_LAT > 1) ? RD_LAT - 1 : 1;  // the bias word's extra delay stages

@@ -8,7 +8,7 @@ module SystolicArray #(
     parameter int WEST_WORDS  = K,  // A words per write: one row of A
     parameter int NORTH_WORDS = N,  // B words per write: one row of B
     parameter int BANKS       = 3,  // sets whose partials the PEs hold at once
-    parameter int U           = (K < sienna_fmt_pkg::ADD_LATENCY + 1) ? K : sienna_fmt_pkg::ADD_LATENCY + 1,  // partial sums per pixel, combined by the reader
+    parameter int U           = (K < fmt_pkg::ADD_LATENCY + 1) ? K : fmt_pkg::ADD_LATENCY + 1,  // partial sums per pixel, combined by the reader
     parameter int COL0        = 0,  // mesh column of this tile's column 0, for packed blocks
     // The reducer's walk starts at pixel OFF_U (an unpacked set) or OFF_P (a packed one) and steps a pixel per read, wrapping
     // (AccumulationUnit's rotation for MeshOutputBanked): the read rings idle at the next set's start. 0, 0: the plain walk.
@@ -19,9 +19,9 @@ module SystolicArray #(
     input logic rstn_i,
 
     input logic                                   north_write_enable_i,
-    input logic [NORTH_WORDS-1:0][sienna_fmt_pkg::DATA_WIDTH-1:0] north_write_data_i,
+    input logic [NORTH_WORDS-1:0][fmt_pkg::DATA_WIDTH-1:0] north_write_data_i,
     input logic                                   west_write_enable_i,
-    input logic [ WEST_WORDS-1:0][sienna_fmt_pkg::DATA_WIDTH-1:0] west_write_data_i,
+    input logic [ WEST_WORDS-1:0][fmt_pkg::DATA_WIDTH-1:0] west_write_data_i,
     input logic                                   commit_i,      // the operands just written form a pass: queue it
     input logic                                   commit_fresh_i,  // with commit_i: the pass starts a set
     input logic                                   commit_more_i,   // with commit_i: another pass of the same set follows
@@ -33,13 +33,13 @@ module SystolicArray #(
     input  logic                               read_enable_i,
     input  logic                               pack_i,  // the next set the reducer reads is packed (its walk starts at OFF_P)
     input  logic [          $clog2(N*N)-1:0]   read_addr_i,
-    output logic [U-1:0][sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] read_data_o,    // the pixel's U partial sums, RD_LAT cycles later (one per 64:1 select stage)
+    output logic [U-1:0][fmt_pkg::ACC_DATA_WIDTH-1:0] read_data_o,    // the pixel's U partial sums, RD_LAT cycles later (one per 64:1 select stage)
     output logic                               read_valid_o,
     input  logic                               release_i,      // the reader is done with the oldest final set
     output logic                               busy_o          // a set is loaded, feeding or unread
 );
-  localparam int DATA_WIDTH = sienna_fmt_pkg::DATA_WIDTH;  // operands
-  localparam int ACC_DATA_WIDTH = sienna_fmt_pkg::ACC_DATA_WIDTH;  // partial sums
+  localparam int DATA_WIDTH = fmt_pkg::DATA_WIDTH;  // operands
+  localparam int ACC_DATA_WIDTH = fmt_pkg::ACC_DATA_WIDTH;  // partial sums
   localparam int AD = N * K;  // A and B each hold N*K words per bank
   localparam int BW = (BANKS > 1) ? $clog2(BANKS) : 1;
   localparam int RPW = $clog2(N * N);  // a pixel address
@@ -53,7 +53,7 @@ module SystolicArray #(
   localparam int BD = 2 * K / BB;  // a column bank's rows
   localparam int BAW = (BD > 1) ? $clog2(BD) : 1;
   // A continuing pass reads the slots its set's previous pass wrote: with K < S a PE reuses each slot every pass, so the pass waits S cycles.
-  localparam int S = sienna_fmt_pkg::ADD_LATENCY + 1;  // a PE slot is ready S cycles after its add issues
+  localparam int S = fmt_pkg::ADD_LATENCY + 1;  // a PE slot is ready S cycles after its add issues
   localparam int GW = $clog2(S + 1);
 
   // Operand buffers (two each, lb written, cmd_ob read): A row-major (A[r][kk]), B row-major (B[kk][c]), loaded WEST_WORDS / NORTH_WORDS
@@ -231,7 +231,7 @@ module SystolicArray #(
     logic [K-1:0][DATA_WIDTH-1:0] a_row;  // the bank row read, all of A's row r
     logic [KW-1:0] a_sel;  // its word: the column index read with it
     assign a_we = west_write_enable_i && wa < AD && int'(wa) / K == r;
-    mem_array #(.DEPTH(2), .WIDTH(K * DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1)) a_bank (
+    ram_mwnr #(.DEPTH(2), .WIDTH(K * DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1)) a_bank (
         .clk_i(clk_i), .we_i(a_we), .waddr_i(lb), .wmask_i('1), .wdata_i(west_write_data_i), .re_i(feed_re[r]), .raddr_i(cmd_ob[r]),
         .rdata_o(a_row));
     // B: column r's bank; a write gives it B's words (kk, r) for the BB rows kk the write holds, at bank row lb * (K / BB) + kk / BB.
@@ -240,7 +240,7 @@ module SystolicArray #(
     for (genvar j = 0; j < BB; j++) begin : G_BW
       assign b_wd[j] = north_write_data_i[j * N + r];
     end
-    mem_array #(.DEPTH(BD), .WIDTH(BB * DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1)) b_bank (
+    ram_mwnr #(.DEPTH(BD), .WIDTH(BB * DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1)) b_bank (
         .clk_i(clk_i), .we_i(north_write_enable_i && wb < AD), .waddr_i(BAW'(int'(lb) * (K / BB) + int'(wb) / NORTH_WORDS)), .wmask_i('1),
         .wdata_i(b_wd), .re_i(feed_re[r]), .raddr_i(BAW'(int'(cmd_ob[r]) * (K / BB) + int'(cmd_kk[r]) / BB)), .rdata_o(b_row));
     always_ff @(posedge clk_i)  // no reset: read only with the rows, which a feed loads alike

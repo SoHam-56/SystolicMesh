@@ -19,7 +19,7 @@ module MeshOutputBanked #(
     parameter int WIDE         = 8,  // lanes, a word each per read
     parameter int RESULT_BANKS = 2,
     parameter int DATA_WIDTH   = 32,
-    parameter string IMPL      = "FLOPS",  // each bank's mem_array mapping: FLOPS (the default), or one DP macro model ("DP", BANKS 1)
+    parameter string IMPL      = "FLOPS",  // each bank's ram_mwnr mapping: FLOPS (the default), or one DP macro model ("DP", BANKS 1)
     parameter int P   = N / T,
     parameter int NT  = P * P,  // reducers, one write port each
     parameter int RBW = (RESULT_BANKS > 1) ? $clog2(RESULT_BANKS) : 1,
@@ -160,7 +160,7 @@ module MeshOutputBanked #(
           end
       end
       assign bank_we[k*S+s] = we;
-      mem_array #(.DEPTH(DEPTH), .WIDTH(DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1), .ZERO_INIT(1'b1), .IMPL(IMPL)) mem (
+      ram_mwnr #(.DEPTH(DEPTH), .WIDTH(DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1), .ZERO_INIT(1'b1), .IMPL(IMPL)) mem (
           .clk_i(clk_i), .we_i(we), .waddr_i(wrow), .wmask_i('1), .wdata_i(wdata), .re_i(rd_i && r_sub[k] == SW'(s)), .raddr_i(r_row),
           .rdata_o(rd_words[s]));
     end

@@ -17,16 +17,16 @@ module SystolicMesh #(
     input logic clk_i,
     input logic rstn_i,
     credit_link_if.consumer staging,  // L1: a put per set, data {wc_last, weight_tile, weight_cached, pack_shift[2:0], bias_valid, partial}
-    input logic [MATRIX_SIZE-1:0][sienna_fmt_pkg::ACC_DATA_WIDTH-1:0] bias_i,  // with the put: add bias_i[c] to every element of column c, at the accumulator's width (the caller widens)
+    input logic [MATRIX_SIZE-1:0][fmt_pkg::ACC_DATA_WIDTH-1:0] bias_i,  // with the put: add bias_i[c] to every element of column c, at the accumulator's width (the caller widens)
     credit_link_if.consumer wc_region[2],  // L2: a put opens a fill of that region; its credit returns once the fill's last set is broadcast
     input logic                                  wc_write_enable_i,  // cache write of north_write_data_i at word wc_write_addr_i
     input logic [WCAW-1:0]                       wc_write_addr_i,
 
     input logic                  north_write_enable_i,
-    input logic [HOST_WORDS-1:0][sienna_fmt_pkg::DATA_WIDTH-1:0] north_write_data_i,
+    input logic [HOST_WORDS-1:0][fmt_pkg::DATA_WIDTH-1:0] north_write_data_i,
     input logic                  north_write_reset_i,
     input logic                  west_write_enable_i,
-    input logic [HOST_WORDS-1:0][sienna_fmt_pkg::DATA_WIDTH-1:0] west_write_data_i,
+    input logic [HOST_WORDS-1:0][fmt_pkg::DATA_WIDTH-1:0] west_write_data_i,
     input logic                  west_write_reset_i,
 
     output logic north_queue_empty_o,
@@ -36,9 +36,9 @@ module SystolicMesh #(
     credit_link_if.producer result  // L3: N*N/WIDE_READ beats per result, data {packed, last, first, WIDE_READ words}
 );
 
-  localparam int DATA_WIDTH = sienna_fmt_pkg::DATA_WIDTH;  // operands: host writes, staging banks, weight cache
-  localparam int ACC_DATA_WIDTH = sienna_fmt_pkg::ACC_DATA_WIDTH;  // sums and bias
-  localparam int RESULT_DATA_WIDTH = sienna_fmt_pkg::RESULT_DATA_WIDTH;  // result words, as the reducers write them
+  localparam int DATA_WIDTH = fmt_pkg::DATA_WIDTH;  // operands: host writes, staging banks, weight cache
+  localparam int ACC_DATA_WIDTH = fmt_pkg::ACC_DATA_WIDTH;  // sums and bias
+  localparam int RESULT_DATA_WIDTH = fmt_pkg::RESULT_DATA_WIDTH;  // result words, as the reducers write them
   localparam TILES_PER_DIM = MATRIX_SIZE / TILE_SIZE;
   localparam GLOBAL_ELEMENTS = MATRIX_SIZE * MATRIX_SIZE;
   localparam TILE_ELEMENTS = TILE_SIZE * TILE_SIZE;
@@ -46,7 +46,7 @@ module SystolicMesh #(
   localparam RP = COLLAPSE_K ? 1 : TILES_PER_DIM;  // partial tiles per output tile
   localparam LW = COLLAPSE_K ? MATRIX_SIZE : TILE_SIZE;  // words per broadcast write
 
-  // The staging banks and the weight cache are row memories (mem_array, one module boundary each, so synthesis can swap them for macros): a row
+  // The staging banks and the weight cache are row memories (ram_mwnr, one module boundary each, so synthesis can swap them for macros): a row
   // is one matrix row of MATRIX_SIZE words. The host's write of HOST_WORDS words lands through row_writer as whole rows or a masked part of one;
   // the broadcast reads TILES_PER_DIM rows a cycle from each, registered in the memory and sliced into the arrays' write data.
   localparam int ROW_W    = MATRIX_SIZE * DATA_WIDTH;
@@ -58,7 +58,7 @@ module SystolicMesh #(
   localparam int STG_W = WCTW + 7;  // the staging put's sideband
   localparam int RBW = $clog2(RESULT_BANKS);
   localparam int AK = COLLAPSE_K ? MATRIX_SIZE : TILE_SIZE;  // depth of each array's product
-  localparam int ADD_LAT = sienna_fmt_pkg::ADD_LATENCY;  // the PEs' and reducers' fmt_add (MESH)
+  localparam int ADD_LAT = fmt_pkg::ADD_LATENCY;  // the PEs' and reducers' fmt_add (MESH)
   localparam int U = (AK < ADD_LAT + 1) ? AK : ADD_LAT + 1;  // partial sums per array pixel: the adder latency plus one
   localparam int RPU = RP * U;  // partials the reducer sums per pixel
   localparam int BIAS_Q = 1 << $clog2(4 + ACC_BANKS + 1);  // sets between start and reduce: staging, operand and partial-sum banks
@@ -260,21 +260,21 @@ module SystolicMesh #(
       .we_i(wc_we_q), .waddr_i(wc_addr_q), .wdata_i(wc_data_q), .we_o(wc_we), .waddr_o(wc_waddr), .wmask_o(wc_wmask), .wdata_o(wc_wdata));
   // The SRAM mappings (memory branch; from the banking audit of 2026-11-24 and these reads' address patterns): A's port q reads tile row q's
   // slab of T rows, so each slab and half is a bank; B and the cache read row sub_r * TILES_PER_DIM + q collapsed (interleaved by tile
-  // column), slab-wise otherwise. mem_array's a_bank_ports checks every cycle of every run fits the chosen ports.
+  // column), slab-wise otherwise. ram_mwnr's a_bank_ports checks every cycle of every run fits the chosen ports.
   localparam int TPD = TILES_PER_DIM;
   localparam string B_IMPL = COLLAPSE_K ? "DP" : "SP";
   localparam int B_BANKS = COLLAPSE_K ? TPD : 2 * TPD, B_STRIDE = COLLAPSE_K ? 1 : TILE_SIZE;
   localparam string C_IMPL = "DP";  // the cache is filled while it is read (a_bank_ports caught SP at N16 T4 collapsed: one write and one read in a bank)
   localparam int C_STRIDE = COLLAPSE_K ? 1 : TILE_SIZE;
-  mem_array #(.DEPTH(STG_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL("SP"), .BANKS(2 * TPD),
+  ram_mwnr #(.DEPTH(STG_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL("SP"), .BANKS(2 * TPD),
               .BANK_STRIDE(TILE_SIZE)) mem_A (
       .clk_i(clk_i), .we_i(stgA_we), .waddr_i(stgA_waddr), .wmask_i(stgA_wmask), .wdata_i(stgA_wdata),
       .re_i({TILES_PER_DIM{ctrl_load_en}}), .raddr_i(rdA_addr), .rdata_o(rdA));
-  mem_array #(.DEPTH(STG_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL(B_IMPL), .BANKS(B_BANKS),
+  ram_mwnr #(.DEPTH(STG_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL(B_IMPL), .BANKS(B_BANKS),
               .BANK_STRIDE(B_STRIDE)) mem_B (
       .clk_i(clk_i), .we_i(stgB_we), .waddr_i(stgB_waddr), .wmask_i(stgB_wmask), .wdata_i(stgB_wdata),
       .re_i({TILES_PER_DIM{ctrl_load_en}}), .raddr_i(rdB_addr), .rdata_o(rdB));
-  mem_array #(.DEPTH(WC_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL(C_IMPL), .BANKS(TPD),
+  ram_mwnr #(.DEPTH(WC_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL(C_IMPL), .BANKS(TPD),
               .BANK_STRIDE(C_STRIDE)) wcache (
       .clk_i(clk_i), .we_i(wc_we), .waddr_i(wc_waddr), .wmask_i(wc_wmask), .wdata_i(wc_wdata),
       .re_i({TILES_PER_DIM{ctrl_load_en}}), .raddr_i(rdC_addr), .rdata_o(rdC));

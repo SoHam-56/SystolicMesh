@@ -19,7 +19,7 @@ module MeshOutputSram #(
     output logic                            wide_valid_o
 );
 
-  // The array is a mem_array (one module boundary, so synthesis can swap it for a macro): a write port per reducer, a read port per wide word.
+  // The array is a ram_mwnr (one module boundary, so synthesis can swap it for a macro): a write port per reducer, a read port per wide word.
   // No write-enable from reset: the reducers write nothing while in reset, and a reset net should reach only resets.
   localparam int AW = (DEPTH > 1) ? $clog2(DEPTH) : 1;
   logic [NUM_PORTS-1:0] we;
@@ -37,7 +37,7 @@ module MeshOutputSram #(
       wide_data_o[k] = in_range[k] ? rdata[k] : '0;
     end
   end
-  mem_array #(.DEPTH(DEPTH), .WIDTH(DATA_WIDTH), .NW(NUM_PORTS), .NR(WIDE), .ZERO_INIT(1'b1)) mem (
+  ram_mwnr #(.DEPTH(DEPTH), .WIDTH(DATA_WIDTH), .NW(NUM_PORTS), .NR(WIDE), .ZERO_INIT(1'b1)) mem (
       .clk_i(clk_i), .we_i(we), .waddr_i(waddr), .wmask_i('1), .wdata_i(wdata_i), .re_i({WIDE{wide_enable_i}}), .raddr_i(raddr), .rdata_o(rdata));
 
   always_ff @(posedge clk_i or negedge rstn_i) begin

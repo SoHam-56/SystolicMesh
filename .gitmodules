@@ -1,3 +1,3 @@
-[submodule "ArithmeticLibrary"]
-	path = ArithmeticLibrary
-	url = https://github.com/SoHam-56/ArithmeticLibrary
+[submodule "commonLib"]
+	path = commonLib
+	url = https://github.com/SoHam-56/commonLib

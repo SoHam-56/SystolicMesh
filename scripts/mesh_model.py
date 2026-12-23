@@ -8,13 +8,13 @@ import sys
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "ArithmeticLibrary", "models"))
-import fmt_pkg  # noqa: E402  the one parser of sienna_fmt_pkg: latencies and widths per format
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "commonLib", "Arithmetic", "models"))
+import fmt_pkg  # noqa: E402  the one parser of fmt_pkg: latencies and widths per format
 import fpu  # noqa: E402
 
 
 def _slots(f, depth):
-    """Partial sums per PE: the accumulator add's latency (sienna_fmt_pkg ADD_LATENCY) plus one, at most the depth."""
+    """Partial sums per PE: the accumulator add's latency (fmt_pkg ADD_LATENCY) plus one, at most the depth."""
     return min(depth, fmt_pkg.get(f.name, "ADD_LATENCY") + 1)
 
 

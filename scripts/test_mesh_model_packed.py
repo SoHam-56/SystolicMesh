@@ -93,7 +93,7 @@ def test_unskipped_mesh_differs():
 
 
 def test_latency_and_product_from_package():
-    """The partial-sum count and the product's width come from sienna_fmt_pkg through fmt_pkg.py, not from constants in mesh_model."""
+    """The partial-sum count and the product's width come from fmt_pkg through fmt_pkg.py, not from constants in mesh_model."""
     for fmt in ("fp32", "bf16"):
         f = fpu.FORMATS[fmt]
         assert mm._slots(f, 64) == mm.fmt_pkg.get(fmt, "ADD_LATENCY") + 1 and mm._slots(f, 2) == 2, fmt
