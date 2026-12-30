@@ -116,6 +116,16 @@ module TB_SystolicMesh #(
     end
   end
 
+  // The row buses reach the mesh just after the edge that changes them. The tasks drive them with blocking assignments at the clock edge; a
+  // register that samples a port directly raced with that and took the next row's words with this row's address (xsim, 2026-12-28).
+  wire n_we_d, w_we_d, n_rst_d, w_rst_d, wc_we_d;
+  wire [HOST_WORDS-1:0][DATA_WIDTH-1:0] n_data_d, w_data_d;
+  wire [$bits(wc_addr)-1:0] wc_addr_d;
+  assign #0.1 {n_we_d, w_we_d, n_rst_d, w_rst_d, wc_we_d} = {n_we, w_we, n_rst, w_rst, wc_we};
+  assign #0.1 n_data_d = n_data;
+  assign #0.1 w_data_d = w_data;
+  assign #0.1 wc_addr_d = wc_addr;
+
   // ─────────────────────────────────────────────────────────────────────────
   SystolicMesh #(
       .MATRIX_SIZE(MATRIX_SIZE),
@@ -134,16 +144,16 @@ module TB_SystolicMesh #(
       .staging(stg),
       .bias_i(bias_d),
       .wc_region(wcl),
-      .wc_write_enable_i(wc_we),
-      .wc_write_addr_i(wc_addr),
+      .wc_write_enable_i(wc_we_d),
+      .wc_write_addr_i(wc_addr_d),
 
-      .north_write_enable_i(n_we),
-      .north_write_data_i  (n_data),
-      .north_write_reset_i (n_rst),
+      .north_write_enable_i(n_we_d),
+      .north_write_data_i  (n_data_d),
+      .north_write_reset_i (n_rst_d),
 
-      .west_write_enable_i(w_we),
-      .west_write_data_i  (w_data),
-      .west_write_reset_i (w_rst),
+      .west_write_enable_i(w_we_d),
+      .west_write_data_i  (w_data_d),
+      .west_write_reset_i (w_rst_d),
 
       .north_queue_empty_o(n_empty),
       .west_queue_empty_o(w_empty),

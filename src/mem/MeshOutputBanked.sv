@@ -12,7 +12,9 @@
 //   row in the bank: rb * DEPTH_B + (b / (S*G)) * G + b % G, G = T*Q unpacked, T*T packed, DEPTH_B = BEATS / S
 // (found by search and checked on every legal N 8-128, T, WIDE 8-128 with BEATS <= 512, both packings: sienna_jobs/followup/om_rule.py;
 // it holds exactly where a lane's rows fit a tile, R <= T, and has write conflicts elsewhere, e.g. N 32 T 2 WIDE 8).
-// Same timing as MeshOutputSram: a write lands at the edge; a read gives its words the next cycle with wide_valid_o.
+// A write is placed and registered in its cycle and lands in its bank at the next edge (WR_LAT 1: placing it and writing the bank in one
+// cycle was the N8 T2 chip's limit with flip-flop banks, and the place logic grows with N and the lanes); a read gives its words the next
+// cycle with wide_valid_o.
 module MeshOutputBanked #(
     parameter int N            = 8,  // the matrix
     parameter int T            = 4,  // the tile
@@ -122,6 +124,38 @@ module MeshOutputBanked #(
     always @(posedge clk_i) if (rstn_i && (|pk_i)) $error("MeshOutputBanked: a packed set with %0d lanes, fewer than N %0d", WIDE, N);
   end
 
+  // The words and rows a cycle on, beside each bank's registered hits.
+  logic [NT-1:0][AW-1:0] w_row_q;
+  logic [NT-1:0][DATA_WIDTH-1:0] wdata_q;
+  logic [NT-1:0] we_q;
+  always_ff @(posedge clk_i) begin  // no reset: read only with a hit
+    w_row_q <= w_row;
+    wdata_q <= wdata_i;
+  end
+  always_ff @(posedge clk_i or negedge rstn_i)
+    if (!rstn_i) we_q <= '0;
+    else we_q <= we_i;
+
+  // Candidate c of bank (k, s) is the first of its reducer there: one registered hit per reducer and bank, not one per beat.
+  // Every quantity inline: DC evaluates no function call inside a constant function (ELAB-425).
+  function automatic bit first_cand(input int k, input int s, input int c);
+    int b, e, tile, sub, tc;
+    bit pkd;
+    first_cand = 1'b0;
+    tc = 0;
+    for (int i = 0; i <= c; i++) begin
+      pkd = ((c - i) >= BEATS);  // from c down: the last one looked at decides
+      b = (c - i) % BEATS;
+      e = pkd ? ((k / N) * BEATS + b) * N + k % N : k * BEATS + b;
+      tile = ((e / N) / T) * P + (e % N) / T;
+      sub = pkd ? (((e / N) / T) / T) % S : (((e % N) / T) / Q) % S;
+      if (i == 0) begin
+        tc = tile;
+        first_cand = (!pkd || WIDE >= N) && sub == s;
+      end else if (tile == tc && (!pkd || WIDE >= N) && sub == s) first_cand = 1'b0;
+    end
+  endfunction
+
   // The physical banks. Bank (k, s) is wired only to the reducers that can ever write it: for each of lane k's beats, in either packing,
   // the reducer whose tile holds that element, if the element falls in sub-bank s. A reducer appears once per beat it can write here.
   logic [WIDE*S-1:0] bank_we;  // every physical bank's write, for the checks
@@ -131,18 +165,25 @@ module MeshOutputBanked #(
       logic we;
       logic [AW-1:0] wrow;
       logic [DATA_WIDTH-1:0] wdata;
-      logic [2*BEATS-1:0] hit;  // per candidate (beat, packing): its reducer writes here this cycle
+      logic [2*BEATS-1:0] hit;  // per candidate (beat, packing), its reducer's first: it writes here this cycle; a register
+      logic [2*BEATS-1:0][AW-1:0] c_row;  // each candidate's row and word, 0 without its hit
+      logic [2*BEATS-1:0][DATA_WIDTH-1:0] c_word;
       for (genvar c = 0; c < 2 * BEATS; c++) begin : CAND
         localparam bit PK = c >= BEATS;
         localparam int B = c % BEATS;
         localparam int E = PK ? ((k / N) * BEATS + B) * N + k % N : k * BEATS + B;
         localparam int TI = (E / N) / T, TJ = (E % N) / T;
         localparam int TILE = TI * P + TJ;
-        localparam int SUBC = PK ? (TI / T) % S : (TJ / Q) % S;
-        if ((!PK || WIDE >= N) && SUBC == s) begin : C
-          assign hit[c] = we_i[TILE] && w_lane[TILE] == KW'(k) && w_sub[TILE] == SW'(s);
+        if (first_cand(k, s, c)) begin : C
+          always_ff @(posedge clk_i or negedge rstn_i)
+            if (!rstn_i) hit[c] <= 1'b0;
+            else hit[c] <= we_i[TILE] && w_lane[TILE] == KW'(k) && w_sub[TILE] == SW'(s);
+          assign c_row[c]  = {AW{hit[c]}} & w_row_q[TILE];
+          assign c_word[c] = {DATA_WIDTH{hit[c]}} & wdata_q[TILE];
         end else begin : NONE
-          assign hit[c] = 1'b0;
+          assign hit[c]    = 1'b0;
+          assign c_row[c]  = '0;
+          assign c_word[c] = '0;
         end
       end
       // The candidates that hit are one reducer (a_bank_one): OR their words.
@@ -150,14 +191,10 @@ module MeshOutputBanked #(
         we = |hit;
         wrow = '0;
         wdata = '0;
-        for (int c = 0; c < 2 * BEATS; c++)
-          if (hit[c]) begin
-            automatic int b = c % BEATS;
-            automatic int e = (c >= BEATS) ? ((k / N) * BEATS + b) * N + k % N : k * BEATS + b;
-            automatic int tile = ((e / N) / T) * P + (e % N) / T;
-            wrow |= w_row[tile];
-            wdata |= wdata_i[tile];
-          end
+        for (int c = 0; c < 2 * BEATS; c++) begin
+          wrow  |= c_row[c];
+          wdata |= c_word[c];
+        end
       end
       assign bank_we[k*S+s] = we;
       ram_mwnr #(.DEPTH(DEPTH), .WIDTH(DATA_WIDTH), .NW(1), .NR(1), .SYNC_READ(1'b1), .ZERO_INIT(1'b1), .IMPL(IMPL)) mem (
@@ -177,8 +214,8 @@ module MeshOutputBanked #(
           for (int u = t + 1; u < NT; u++)
             if (we_i[u] && w_lane[u] == w_lane[t] && w_sub[u] == w_sub[t])
               $error("MeshOutputBanked: a_bank_one %m: reducers %0d and %0d both write lane %0d sub-bank %0d", t, u, w_lane[t], w_sub[t]);
-      if ($countones(bank_we) != $countones(we_i))
-        $error("MeshOutputBanked: a_bank_all: %0d reducers wrote, %0d banks took a word", $countones(we_i), $countones(bank_we));
+      if ($countones(bank_we) != $countones(we_q))
+        $error("MeshOutputBanked: a_bank_all: %0d reducers wrote, %0d banks took a word", $countones(we_q), $countones(bank_we));
     end
 `endif
 endmodule

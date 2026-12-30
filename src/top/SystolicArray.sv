@@ -26,14 +26,14 @@ module SystolicArray #(
     input logic                                   commit_fresh_i,  // with commit_i: the pass starts a set
     input logic                                   commit_more_i,   // with commit_i: another pass of the same set follows
     input logic [2:0]                             commit_pack_i,   // with commit_i: the pass's pack shift
-    output logic                                  load_ready_o,  // an operand bank is free to write
+    output logic                                  load_ready_o,  // an operand bank is free, or will be by LOAD_LEAD cycles on: a load's first write lands then at the soonest
 
     output logic                               set_final_o,    // the oldest unread set is final in every PE
     output logic                               next_final_o,   // so is the one after it, for a reader about to release
     input  logic                               read_enable_i,
     input  logic                               pack_i,  // the next set the reducer reads is packed (its walk starts at OFF_P)
     input  logic [          $clog2(N*N)-1:0]   read_addr_i,
-    output logic [U-1:0][fmt_pkg::ACC_DATA_WIDTH-1:0] read_data_o,    // the pixel's U partial sums, RD_LAT cycles later (one per 64:1 select stage)
+    output logic [U-1:0][fmt_pkg::ACC_DATA_WIDTH-1:0] read_data_o,    // the pixel's U partial sums, RD_LAT cycles later (one per select stage)
     output logic                               read_valid_o,
     input  logic                               release_i,      // the reader is done with the oldest final set
     output logic                               busy_o          // a set is loaded, feeding or unread
@@ -43,10 +43,11 @@ module SystolicArray #(
   localparam int AD = N * K;  // A and B each hold N*K words per bank
   localparam int BW = (BANKS > 1) ? $clog2(BANKS) : 1;
   localparam int RPW = $clog2(N * N);  // a pixel address
-  localparam int RSEL = 6;  // address bits a read stage selects on: at most a 64:1 select per register
+  localparam int RSEL = 5;  // address bits a read stage selects on: at most a 32:1 select per register. The first stage also has each PE's own
+                            // bank select in front, and 64 pixels behind it in one cycle were int8 N8 T8's 0.851 ns at 0.8 (rd_bank -> read_data_o)
   localparam int RD_LAT = (RPW <= RSEL) ? 1 : (RPW + RSEL - 1) / RSEL;  // the read: one cycle per stage (AccumulationUnit's RD_LAT, the same rule)
   localparam int LS = (RD_LAT > 1) ? RD_LAT - 2 : 0;  // the last tree stage before read_data_o
-  localparam int RG = (N * N + (1 << RSEL) - 1) >> RSEL;  // registers in the first stage, one per group of 64 pixels
+  localparam int RG = (N * N + (1 << RSEL) - 1) >> RSEL;  // registers in the first stage, one per group of 2^RSEL pixels
   localparam int KW = (K > 1) ? $clog2(K) : 1;
   localparam int BB = NORTH_WORDS / N;  // B's words a column bank takes per write
   localparam int BBW = (BB > 1) ? $clog2(BB) : 1;
@@ -66,6 +67,7 @@ module SystolicArray #(
   logic lb;  // bank being written
   logic fb;  // oldest queued bank, next to feed
   logic [1:0] ob_full;  // committed, not yet fed out
+  logic [1:0] ob_held;  // ob_full for the loader: set with it, cleared as row LEAD_ROW takes the bank's last command, up to LOAD_LEAD cycles sooner
   logic [1:0] ob_fresh, ob_more;  // per operand bank: the pass's flags
   logic [2:0] ob_pack[2];  // per operand bank: the pass's pack shift
   // Feed commands: row 0 and column 0 see the command now; row r and column c see it r and c cycles later.
@@ -93,8 +95,8 @@ module SystolicArray #(
   logic [2:0] p_w[N][N+1];  // pack shift travels east with A
   logic [U-1:0][ACC_DATA_WIDTH-1:0] part[N][N];
   logic [N*N-1:0] rd_oh1;  // RD_LAT == 1: the read position, one-hot (G_FLAT_RD)
-  // RD_LAT > 1: the read as a tree, each stage a <= 64:1 select into registers (one 256:1 select in a cycle was the T16 meshes' 1.054-1.104 ns,
-  // acc_unit rd_idx -> tile read_data_o): stage k holds one word per 64^(k+1) pixels, beside the address and valid a stage on.
+  // RD_LAT > 1: the read as a tree, each stage a <= 2^RSEL:1 select into registers (one 256:1 select in a cycle was the T16 meshes' 1.054-1.104 ns,
+  // acc_unit rd_idx -> tile read_data_o): stage k holds one word per 2^(RSEL*(k+1)) pixels, beside the address and valid a stage on.
   logic [U-1:0][ACC_DATA_WIDTH-1:0] rd_st[LS+1][RG];
   logic [RPW-1:0]                   rd_sa[LS+1];
   logic                             rd_sv[LS+1];
@@ -116,7 +118,12 @@ module SystolicArray #(
   initial if (U != ((K < S) ? K : S)) $error("SystolicArray: U=%0d must be min(K=%0d, %0d)", U, K, S);
 `endif
 
-  assign load_ready_o = !ob_full[lb];
+  // The loader sees a bank free ahead of its last read, as a load's first write is LOAD_LEAD cycles behind its launch (the mesh: the launch, the
+  // cache's read, its register). The last row's last command clears ob_full; row N - 1 - LOAD_LEAD has it LOAD_LEAD cycles before (row 0 in an
+  // array too small for that). a_write_free checks no write lands in a bank still held.
+  localparam int LOAD_LEAD = 3;
+  localparam int LEAD_ROW  = (N - 1 > LOAD_LEAD) ? N - 1 - LOAD_LEAD : 0;
+  assign load_ready_o = !ob_held[lb];
 
   if (K < S) begin : G_SPACE
     logic [GW-1:0] since;  // cycles since the last launch, saturating at S
@@ -139,6 +146,7 @@ module SystolicArray #(
       lb      <= 1'b0;
       fb      <= 1'b0;
       ob_full <= '0;
+      ob_held <= '0;
       ob_fresh <= '0;
       ob_more <= '0;
       ob_pack[0] <= '0;
@@ -160,6 +168,7 @@ module SystolicArray #(
       if (north_write_enable_i && wb < AD) wb <= wb + NORTH_WORDS;
       if (commit_i) begin
         ob_full[lb] <= 1'b1;
+        ob_held[lb] <= 1'b1;
         ob_fresh[lb] <= commit_fresh_i;
         ob_more[lb] <= commit_more_i;
         ob_pack[lb] <= commit_pack_i;
@@ -195,6 +204,7 @@ module SystolicArray #(
       end
       // The bank is free once the last row and column have taken their last operand.
       if (cmd_v[N-1] && cmd_kk[N-1] == KW'(K - 1)) ob_full[cmd_ob[N-1]] <= 1'b0;
+      if (cmd_v[LEAD_ROW] && cmd_kk[LEAD_ROW] == KW'(K - 1)) ob_held[cmd_ob[LEAD_ROW]] <= 1'b0;
     end
   end
 
@@ -350,18 +360,18 @@ module SystolicArray #(
     assign unused_oh1 = ^rd_oh1;
     /* verilator lint_on UNUSEDSIGNAL */
   end
-  // RD_LAT > 1: stage 0 selects within each group of 64 pixels on the address' low 6 bits, each later stage within groups of 64 of the
-  // stage before on the next 6, and read_data_o picks among the last stage's words (at 256 pixels: four groups, then the quarter).
+  // RD_LAT > 1: stage 0 selects within each group of 2^RSEL pixels on the address' low RSEL bits, each later stage within groups of 2^RSEL
+  // of the stage before on the next RSEL, and read_data_o picks among the last stage's words (at 64 pixels: two groups, then the half).
   if (RD_LAT > 1) begin : G_TREE
     // The read address as this tile's own register: the reducer reads 0 .. N*N - 1 in order, back to back or after a pause from 0, so a
     // counter here equals read_addr_i on every read (a_rd_loc) and the stage-0 selects fan out from inside the tile (the reducer's rd_idx
     // into every group register of the tiles it reads was the T16 meshes' 0.99-1.01 ns at 0.8).
-    // One copy per group of 64 pixels (rd_loc_g), each driving only its group's select: one counter for the whole tile still fanned out
+    // One copy per group of pixels (rd_loc_g), each driving only its group's select: one counter for the whole tile still fanned out
     // to every group register (tile rd_loc -> rd_st, int8 N16 T16 0.947 at 0.8). The copies are equal by construction; the flow keeps them
     // apart (no register merging on rd_loc_g), else they fold back into one.
-    // Each group's stage-0 select held decoded: a one-hot ring of 64 (rd_oh_g), rotated a place per read and back to pixel 0 between
-    // reads, as the address counts. Each bit picks one word (fanout one word wide) and an OR tree takes the group's word: no 6-bit
-    // decode into a 64:1 select (each copy's decode and its fanout to every select were fp32 / bf16 N16 T16's 0.94 at 4200cb3,
+    // Each group's stage-0 select held decoded: a one-hot ring of GW (rd_oh_g), rotated a place per read and back to pixel 0 between
+    // reads, as the address counts. Each bit picks one word (fanout one word wide) and an OR tree takes the group's word: no RSEL-bit
+    // decode into a GW:1 select (each copy's decode and its fanout to every select were fp32 / bf16 N16 T16's 0.94 at 4200cb3,
     // rd_loc_g -> rd_st). The rings are equal by construction; the flow keeps them apart (no register merging on rd_oh_g).
     localparam int GW = 1 << RSEL;  // pixels per group
     logic [RPW-1:0] rd_loc;
@@ -410,7 +420,7 @@ module SystolicArray #(
         if (rd_sv[k-1]) begin
           rd_sa[k] <= rd_sa[k-1];
           for (int j = 0; j < RG; j++)
-            if (j * 64 + ((int'(rd_sa[k-1]) >> (RSEL * k)) % 64) < RG) rd_st[k][j] <= rd_st[k-1][j*64+((int'(rd_sa[k-1])>>(RSEL*k))%64)];
+            if (j * GW + ((int'(rd_sa[k-1]) >> (RSEL * k)) % GW) < RG) rd_st[k][j] <= rd_st[k-1][j*GW+((int'(rd_sa[k-1])>>(RSEL*k))%GW)];
         end
     end
   end else begin : G_READ1

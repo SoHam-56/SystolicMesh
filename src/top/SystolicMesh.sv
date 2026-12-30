@@ -117,7 +117,16 @@ module SystolicMesh #(
   logic [1:0] wc_ret, wc_adv;  // L2's credit returns; wc_adv: the advertisement, sent once live
   // The broadcast, and the three row memories' host-write and read ports: port q reads tile row q of the current load row.
   logic ctrl_load_en;  // the broadcast is copying a staging bank
-  integer load_idx;  // its tile row
+  localparam int LIW = (TILE_SIZE > 1) ? $clog2(TILE_SIZE) : 1;
+  logic [LIW-1:0] load_idx;  // its tile row
+  // Each read port's bank half, cache tile and tile row, registers a cycle ahead of the read: nothing is decided in the memories' read cycle.
+  logic [TILES_PER_DIM-1:0] rdp_half;
+  logic [TILES_PER_DIM-1:0][WCTW-1:0] rdp_tile;
+  logic [TILES_PER_DIM-1:0][LIW-1:0] rdp_sub;
+  // The host rows' writes, registered: they land a cycle after the bus, which is still a cycle before a broadcast can read the row.
+  logic west_wr_q, north_wr_q;
+  logic [STG_AW+$clog2(MATRIX_SIZE)-1:0] west_wa_q, north_wa_q;
+  logic [HOST_WORDS-1:0][DATA_WIDTH-1:0] west_wd_q;
   logic [HW_PORTS-1:0] stgA_we, stgB_we, wc_we;
   logic [HW_PORTS-1:0][STG_AW-1:0] stgA_waddr, stgB_waddr;
   logic [HW_PORTS-1:0][WC_AW-1:0] wc_waddr;
@@ -125,15 +134,20 @@ module SystolicMesh #(
   logic [HW_PORTS-1:0][ROW_W-1:0] stgA_wdata, stgB_wdata, wc_wdata;
   logic [TILES_PER_DIM-1:0][STG_AW-1:0] rdA_addr, rdB_addr;
   logic [TILES_PER_DIM-1:0][WC_AW-1:0] rdC_addr;
-  logic [TILES_PER_DIM-1:0][ROW_W-1:0] rdA, rdB, rdC;  // the rows read at the last load edge
-  logic rd_cached;  // that load's B came from the cache
+  logic [TILES_PER_DIM-1:0][ROW_W-1:0] rdA, rdB, rdC;  // the rows read at the last load edge; the cache's a cycle before the staging's
+  // The cache is the mesh's deep memory, and its access takes most of a cycle at its real size (128 tiles), so its rows are registered as they
+  // leave it, ahead of the select and the fanout to the tiles; the staging memories read a cycle behind the cache to meet them.
+  logic [TILES_PER_DIM-1:0][ROW_W-1:0] rdC_q;
+  logic [TILES_PER_DIM-1:0][STG_AW-1:0] rdA_addr_q, rdB_addr_q;
+  logic load_en_q;  // ctrl_load_en a cycle on: the staging memories' read
+  logic rd_cached, rd_cached_q;  // that load's B came from the cache; and with rdC_q
   bstate_t bstate;
   logic arrays_load_ready;  // every array has a free operand bank
   logic arrays_final;  // every array holds a final unread set
   logic arrays_next_final;  // and the set after it is final too
   logic arrays_busy;
   logic reducers_ready, reducers_busy, reducers_read_done, reducers_written;
-  logic commit_q, commit_fresh_q, commit_more_q, set_launch, reduce_start;
+  logic commit_d, commit_q, commit_fresh_q, commit_more_q, set_launch, reduce_start;  // commit_d: a cycle before commit_q
   logic reduce_start_q;  // the reducers start a cycle after the decision: their bias copy's enable fans out to N x 32 flops each (1.52 ns at N 64)
   logic [RBW-1:0] out_wr_q;  // the result bank of that decision, held for them (out_wr has moved on by then)
   logic [2:0] commit_pack_q;
@@ -250,11 +264,19 @@ module SystolicMesh #(
     wc_data_q <= north_write_data_i;
   end
 
+  always_ff @(posedge clk_i or negedge rstn_i)
+    if (!rstn_i) {west_wr_q, north_wr_q} <= '0;
+    else {west_wr_q, north_wr_q} <= {west_wr_ok, north_wr_ok};
+  always_ff @(posedge clk_i) begin  // no reset: read only with west_wr_q / north_wr_q; B's words are wc_data_q (one north bus)
+    west_wa_q  <= (STG_AW + $clog2(MATRIX_SIZE))'(int'(in_wr) * GLOBAL_ELEMENTS + int'(ptr_A));
+    north_wa_q <= (STG_AW + $clog2(MATRIX_SIZE))'(int'(in_wr) * GLOBAL_ELEMENTS + int'(ptr_B));
+    west_wd_q  <= west_write_data_i;
+  end
   row_writer #(.ROW_WORDS(MATRIX_SIZE), .WW(HOST_WORDS), .DW(DATA_WIDTH), .ROWS(STG_ROWS)) wr_A (
-      .we_i(west_wr_ok), .waddr_i((STG_AW + $clog2(MATRIX_SIZE))'(int'(in_wr) * GLOBAL_ELEMENTS + int'(ptr_A))), .wdata_i(west_write_data_i),
+      .we_i(west_wr_q), .waddr_i(west_wa_q), .wdata_i(west_wd_q),
       .we_o(stgA_we), .waddr_o(stgA_waddr), .wmask_o(stgA_wmask), .wdata_o(stgA_wdata));
   row_writer #(.ROW_WORDS(MATRIX_SIZE), .WW(HOST_WORDS), .DW(DATA_WIDTH), .ROWS(STG_ROWS)) wr_B (
-      .we_i(north_wr_ok), .waddr_i((STG_AW + $clog2(MATRIX_SIZE))'(int'(in_wr) * GLOBAL_ELEMENTS + int'(ptr_B))), .wdata_i(north_write_data_i),
+      .we_i(north_wr_q), .waddr_i(north_wa_q), .wdata_i(wc_data_q),
       .we_o(stgB_we), .waddr_o(stgB_waddr), .wmask_o(stgB_wmask), .wdata_o(stgB_wdata));
   row_writer #(.ROW_WORDS(MATRIX_SIZE), .WW(HOST_WORDS), .DW(DATA_WIDTH), .ROWS(WC_ROWS)) wr_C (
       .we_i(wc_we_q), .waddr_i(wc_addr_q), .wdata_i(wc_data_q), .we_o(wc_we), .waddr_o(wc_waddr), .wmask_o(wc_wmask), .wdata_o(wc_wdata));
@@ -269,27 +291,57 @@ module SystolicMesh #(
   ram_mwnr #(.DEPTH(STG_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL("SP"), .BANKS(2 * TPD),
               .BANK_STRIDE(TILE_SIZE)) mem_A (
       .clk_i(clk_i), .we_i(stgA_we), .waddr_i(stgA_waddr), .wmask_i(stgA_wmask), .wdata_i(stgA_wdata),
-      .re_i({TILES_PER_DIM{ctrl_load_en}}), .raddr_i(rdA_addr), .rdata_o(rdA));
+      .re_i({TILES_PER_DIM{load_en_q}}), .raddr_i(rdA_addr_q), .rdata_o(rdA));
   ram_mwnr #(.DEPTH(STG_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL(B_IMPL), .BANKS(B_BANKS),
               .BANK_STRIDE(B_STRIDE)) mem_B (
       .clk_i(clk_i), .we_i(stgB_we), .waddr_i(stgB_waddr), .wmask_i(stgB_wmask), .wdata_i(stgB_wdata),
-      .re_i({TILES_PER_DIM{ctrl_load_en}}), .raddr_i(rdB_addr), .rdata_o(rdB));
+      .re_i({TILES_PER_DIM{load_en_q}}), .raddr_i(rdB_addr_q), .rdata_o(rdB));
   ram_mwnr #(.DEPTH(WC_ROWS), .WIDTH(ROW_W), .NW(HW_PORTS), .NR(TILES_PER_DIM), .MASK_W(DATA_WIDTH), .IMPL(C_IMPL), .BANKS(TPD),
               .BANK_STRIDE(C_STRIDE)) wcache (
       .clk_i(clk_i), .we_i(wc_we), .waddr_i(wc_waddr), .wmask_i(wc_wmask), .wdata_i(wc_wdata),
       .re_i({TILES_PER_DIM{ctrl_load_en}}), .raddr_i(rdC_addr), .rdata_o(rdC));
   // Tile row sub_r of the load: A's port q is row q * T + sub_r (tile row q's slab); B's is row sub_r * TILES_PER_DIM + q collapsed (each
   // tile column's N / T rows), row q * T + sub_r otherwise (depth slice q).
+  // Outside a load the registers follow the next set to broadcast (in_rd and its tile hold from its accept, a cycle before its launch at the
+  // soonest), so they stand at its first row as B_LOAD begins; in a load they step with load_idx (a_rd_ahead).
+  always_ff @(posedge clk_i)  // no reset: read only in B_LOAD, which a cycle outside it precedes
+    for (int q = 0; q < TILES_PER_DIM; q++) begin
+      rdp_sub[q] <= ctrl_load_en ? rdp_sub[q] + 1'b1 : '0;
+      if (!ctrl_load_en) begin
+        rdp_half[q] <= in_rd;
+        rdp_tile[q] <= in_tile[in_rd];
+      end
+    end
+`ifndef SYNTHESIS
+  for (genvar q = 0; q < TILES_PER_DIM; q++) begin : RD_AHEAD
+    a_rd_ahead: assert property (@(posedge clk_i) disable iff (!rstn_i) ctrl_load_en |->
+        rdp_half[q] == in_rd && rdp_tile[q] == in_tile[in_rd] && rdp_sub[q] == load_idx)
+      else $error("SystolicMesh: a_rd_ahead: read port %0d is at half %0d tile %0d row %0d, the load at %0d, %0d, %0d", q, rdp_half[q],
+                  rdp_tile[q], rdp_sub[q], in_rd, in_tile[in_rd], load_idx);
+  end
+`endif
   always_comb
     for (int q = 0; q < TILES_PER_DIM; q++) begin
-      automatic int rowA = q * TILE_SIZE + load_idx;
-      automatic int rowB = COLLAPSE_K ? load_idx * TILES_PER_DIM + q : q * TILE_SIZE + load_idx;
-      rdA_addr[q] = STG_AW'(int'(in_rd) * MATRIX_SIZE + rowA);
-      rdB_addr[q] = STG_AW'(int'(in_rd) * MATRIX_SIZE + rowB);
-      rdC_addr[q] = WC_AW'(int'(in_tile[in_rd]) * MATRIX_SIZE + rowB);
+      automatic int rowA = q * TILE_SIZE + int'(rdp_sub[q]);
+      automatic int rowB = COLLAPSE_K ? int'(rdp_sub[q]) * TILES_PER_DIM + q : q * TILE_SIZE + int'(rdp_sub[q]);
+      rdA_addr[q] = STG_AW'(int'(rdp_half[q]) * MATRIX_SIZE + rowA);
+      rdB_addr[q] = STG_AW'(int'(rdp_half[q]) * MATRIX_SIZE + rowB);
+      rdC_addr[q] = WC_AW'(int'(rdp_tile[q]) * MATRIX_SIZE + rowB);
     end
   always_ff @(posedge clk_i)  // no reset: read only with load_we
     if (ctrl_load_en) rd_cached <= in_cached[in_rd];
+  // A bank released in a load's last cycle is still read in the next: the host's first row for it lands a cycle after that at the soonest
+  // (the row's own register), which a_stg_read_free checks.
+  always_ff @(posedge clk_i or negedge rstn_i)
+    if (!rstn_i) load_en_q <= 1'b0;
+    else load_en_q <= ctrl_load_en;
+  // No reset: read only behind load_en_q. No enable: rdC and rd_cached hold between loads, and an enable would be a select after the access.
+  always_ff @(posedge clk_i) begin
+    rdA_addr_q  <= rdA_addr;
+    rdB_addr_q  <= rdB_addr;
+    rdC_q       <= rdC;
+    rd_cached_q <= rd_cached;
+  end
 
   // ── L2: one slot per region; a put opens a fill, the fill's last set closes it, that set's broadcast returns the credit ──
   for (genvar r = 0; r < 2; r++) begin : WC_LINK
@@ -302,7 +354,7 @@ module SystolicMesh #(
   assign north_queue_empty_o = (ptr_B == 0);
 
   // ── Broadcast: copy a full staging bank into every array's free operand bank, one tile row per cycle ──
-  assign loading_done  = (load_idx >= TILE_SIZE - 1);  // one tile row per cycle
+  assign loading_done  = (int'(load_idx) == TILE_SIZE - 1);  // one tile row per cycle
   assign ctrl_load_en  = (bstate == B_LOAD);
   assign bcast_release = (bstate == B_LOAD) && loading_done;  // staging bank copied into the arrays
   assign set_launch    = (bstate == B_IDLE) && in_full[in_rd] && arrays_load_ready;
@@ -310,27 +362,25 @@ module SystolicMesh #(
   always_ff @(posedge clk_i or negedge rstn_i) begin
     if (!rstn_i) begin
       bstate   <= B_IDLE;
-      load_idx <= 0;
+      load_idx <= '0;
+      commit_d <= 1'b0;
       commit_q <= 1'b0;
       commit_fresh_q <= 1'b0;
       commit_more_q <= 1'b0;
       commit_pack_q <= '0;
     end else begin
-      commit_q <= bcast_release;  // lands with the last registered row write
-      commit_fresh_q <= in_fresh[in_rd];
-      commit_more_q <= in_more[in_rd];
-      commit_pack_q <= in_pack[in_rd];
+      commit_d <= bcast_release;
+      commit_q <= commit_d;  // lands with the last registered row write
+      if (bcast_release) begin  // the bank may take the next set's as the commit lands
+        commit_fresh_q <= in_fresh[in_rd];
+        commit_more_q <= in_more[in_rd];
+        commit_pack_q <= in_pack[in_rd];
+      end
+      load_idx <= ctrl_load_en ? load_idx + 1'b1 : '0;  // 0 outside a load, so the launch does not reach it
       case (bstate)
-        B_IDLE:
-        if (set_launch) begin
-          bstate   <= B_LOAD;
-          load_idx <= 0;
-        end
-        B_LOAD: begin
-          if (loading_done) bstate <= B_COMMIT;
-          else load_idx <= load_idx + 1;
-        end
-        B_COMMIT: bstate <= B_IDLE;  // the arrays switch operand bank before the next launch looks
+        B_IDLE: if (set_launch) bstate <= B_LOAD;
+        B_LOAD: if (loading_done) bstate <= B_COMMIT;
+        B_COMMIT: if (commit_q) bstate <= B_IDLE;  // the arrays switch operand bank before the next launch looks
         default: bstate <= B_IDLE;
       endcase
     end
@@ -348,7 +398,9 @@ module SystolicMesh #(
     else reduce_start_q <= reduce_start;
   always_ff @(posedge clk_i)  // no reset: read only with reduce_start_q
     if (reduce_start) out_wr_q <= out_wr;
-  assign set_done     = reducers_written;
+  always_ff @(posedge clk_i or negedge rstn_i)  // a cycle after the reducers' last words, as they land in the result memory's banks
+    if (!rstn_i) set_done <= 1'b0;
+    else set_done <= reducers_written;
 
   always_ff @(posedge clk_i or negedge rstn_i) begin
     if (!rstn_i) begin
@@ -402,11 +454,32 @@ module SystolicMesh #(
   logic [$clog2(BIAS_Q)-1:0] bq_rd1, bq_rd2;    // bq_rd + 1 and bq_rd + 2, as registers
   logic [MATRIX_SIZE-1:0][BIAS_Q-1:0] bq_oh2;   // per column, slot bq_rd + 2 as one-hot
   logic [MATRIX_SIZE-1:0][ACC_DATA_WIDTH-1:0] bq_push_w, bq_ent2;
-  logic bq_p0, bq_p1, bq_p2;                    // a push into slot bq_rd, bq_rd + 1, bq_rd + 2 this cycle
+  logic bq_p0, bq_p1, bq_p2;                    // a push into slot bq_rd, bq_rd + 1, bq_rd + 2 this cycle; registers, found at the accept
+  logic [BIAS_Q-1:0] bq_woh, bp_oh;             // the next push's slot as one-hot, a ring; the registered push's, 0 without one
+  logic [$clog2(BIAS_Q)-1:0] bq_wa;             // that slot as a number
+  always_ff @(posedge clk_i or negedge rstn_i)
+    if (!rstn_i) begin
+      bq_woh <= BIAS_Q'(1);
+      bq_wa  <= '0;
+      bp_oh  <= '0;
+      {bq_p0, bq_p1, bq_p2} <= '0;
+    end else begin
+      if (bias_push) begin
+        bq_woh <= {bq_woh[BIAS_Q-2:0], bq_woh[BIAS_Q-1]};
+        bq_wa  <= bq_wa + 1'b1;
+      end
+      bp_oh <= {BIAS_Q{bias_push}} & bq_woh;
+      // Against the read slots as they will be next cycle, a reduce_start_q on.
+      bq_p0 <= bias_push && (bq_wa == (reduce_start_q ? bq_rd1 : bq_rd));
+      bq_p1 <= bias_push && (bq_wa == (reduce_start_q ? bq_rd2 : bq_rd1));
+      bq_p2 <= bias_push && (bq_wa == (reduce_start_q ? bq_rd2 + 1'b1 : bq_rd2));
+    end
+`ifndef SYNTHESIS
+  a_bq_push: assert property (@(posedge clk_i) disable iff (!rstn_i) (bp_oh == (bp_v ? BIAS_Q'(1) << bq_wr : '0)) &&
+      ({bq_p0, bq_p1, bq_p2} == {bp_v && bq_wr == bq_rd, bp_v && bq_wr == bq_rd1, bp_v && bq_wr == bq_rd2}))
+    else $error("SystolicMesh: a_bq_push: the registered push's slot %b or its forwards are not entry %0d's", bp_oh, bq_wr);
+`endif
   always_comb begin
-    bq_p0 = bp_v && (bq_wr == bq_rd);
-    bq_p1 = bp_v && (bq_wr == bq_rd1);
-    bq_p2 = bp_v && (bq_wr == bq_rd2);
     for (int c = 0; c < MATRIX_SIZE; c++) begin
       bq_push_w[c] = bp_bv ? bp_d[c] : '0;
       bq_ent2[c] = '0;
@@ -442,12 +515,13 @@ module SystolicMesh #(
       bias_pk <= '0;
     end else begin
       // One entry per sum: its first pass brings the bias, later passes of the same sum bring none.
-      if (bp_v) begin  // the registered push
-        for (int c = 0; c < MATRIX_SIZE; c++) bias_q[bq_wr][c] <= bp_d[c];
-        bias_qv[bq_wr] <= bp_bv;
-        bias_pk[bq_wr] <= bp_pk;
-        bq_wr <= bq_wr + 1'b1;
-      end
+      for (int e = 0; e < BIAS_Q; e++)
+        if (bp_oh[e]) begin  // the registered push
+          for (int c = 0; c < MATRIX_SIZE; c++) bias_q[e][c] <= bp_d[c];
+          bias_qv[e] <= bp_bv;
+          bias_pk[e] <= bp_pk;
+        end
+      if (bp_v) bq_wr <= bq_wr + 1'b1;
       if (reduce_start_q) bq_rd <= bq_rd + 1'b1;  // the reducers copy bias_q[bq_rd] as they start, a cycle after the decision
       bq_n <= bq_n + (bias_push ? 1'b1 : 1'b0) - (reduce_start ? 1'b1 : 1'b0);
     end
@@ -479,7 +553,7 @@ module SystolicMesh #(
     end else begin
       load_we_A <= '{default: 0};
       load_we_B <= '{default: 0};
-      if (ctrl_load_en) begin
+      if (load_en_q) begin
         if (COLLAPSE_K) begin
           for (int i_L = 0; i_L < TILES_PER_DIM; i_L++) load_we_A[i_L][0] <= 1;
           for (int j_L = 0; j_L < TILES_PER_DIM; j_L++) load_we_B[0][j_L] <= 1;
@@ -503,7 +577,7 @@ module SystolicMesh #(
         for (int sub_c = 0; sub_c < MATRIX_SIZE; sub_c++) load_data_A[i_L][0][sub_c] = rdA[i_L][sub_c*DATA_WIDTH+:DATA_WIDTH];
       for (int j_L = 0; j_L < TILES_PER_DIM; j_L++)
         for (int w_L = 0; w_L < MATRIX_SIZE; w_L++)
-          load_data_B[0][j_L][w_L] = rd_cached ? rdC[w_L/TILE_SIZE][(j_L*TILE_SIZE+w_L%TILE_SIZE)*DATA_WIDTH+:DATA_WIDTH]
+          load_data_B[0][j_L][w_L] = rd_cached_q ? rdC_q[w_L/TILE_SIZE][(j_L*TILE_SIZE+w_L%TILE_SIZE)*DATA_WIDTH+:DATA_WIDTH]
                                                : rdB[w_L/TILE_SIZE][(j_L*TILE_SIZE+w_L%TILE_SIZE)*DATA_WIDTH+:DATA_WIDTH];
     end else begin
       for (int i_L = 0; i_L < TILES_PER_DIM; i_L++)
@@ -512,7 +586,7 @@ module SystolicMesh #(
       for (int k_L = 0; k_L < TILES_PER_DIM; k_L++)
         for (int j_L = 0; j_L < TILES_PER_DIM; j_L++)
           for (int sub_c = 0; sub_c < TILE_SIZE; sub_c++)
-            load_data_B[k_L][j_L][sub_c] = rd_cached ? rdC[k_L][(j_L*TILE_SIZE+sub_c)*DATA_WIDTH+:DATA_WIDTH]
+            load_data_B[k_L][j_L][sub_c] = rd_cached_q ? rdC_q[k_L][(j_L*TILE_SIZE+sub_c)*DATA_WIDTH+:DATA_WIDTH]
                                                      : rdB[k_L][(j_L*TILE_SIZE+sub_c)*DATA_WIDTH+:DATA_WIDTH];
     end
   end
@@ -581,30 +655,35 @@ module SystolicMesh #(
       .wide_valid_o(res_put)
   );
 
-  // Every array and reducer runs in lockstep; the mesh acts on the AND (or OR) of them all.
+  // Every array and reducer runs in lockstep (one commit, one start, one walk length), so the mesh acts on one's status: the AND over all of
+  // them, P^2 reducers and P^3 arrays, was the reduce decision's path and grows with N / T. A packed set's column blocks each take their own
+  // steps of k, so its arrays are final a block after another: the last tile column's block ends with the last step, so its flags are the AND.
+  // a_lockstep checks all of this against every array and reducer.
+`ifndef SYNTHESIS
+  logic [3:0] red_and, red_or, arr_and, arr_or;
+`endif
+  assign {reducers_ready, reducers_busy, reducers_read_done, reducers_written} = {r_ready[0][0], r_busy[0][0], r_read_done[0][0], r_written[0][0]};
+  assign {arrays_load_ready, arrays_final, arrays_next_final, arrays_busy} = {a_ready[0][TPD-1][0], a_final[0][TPD-1][0], a_next[0][TPD-1][0],
+                                                                            a_busy[0][TPD-1][0]};
+`ifndef SYNTHESIS
   always_comb begin
-    arrays_load_ready = 1'b1;
-    arrays_final = 1'b1;
-    arrays_next_final = 1'b1;
-    arrays_busy = 1'b0;
-    reducers_ready = 1'b1;
-    reducers_busy = 1'b0;
-    reducers_read_done = 1'b1;
-    reducers_written = 1'b1;
+    {red_and, arr_and} = '1;
+    {red_or, arr_or}   = '0;
     for (int a = 0; a < TILES_PER_DIM; a++)
       for (int b = 0; b < TILES_PER_DIM; b++) begin
-        reducers_ready &= r_ready[a][b];
-        reducers_busy |= r_busy[a][b];
-        reducers_read_done &= r_read_done[a][b];
-        reducers_written &= r_written[a][b];
-        for (int c = 0; c < TILES_PER_DIM; c++) begin
-          arrays_load_ready &= a_ready[a][b][c];
-          arrays_final &= a_final[a][b][c];
-          arrays_next_final &= a_next[a][b][c];
-          arrays_busy |= a_busy[a][b][c];
+        red_and &= {r_ready[a][b], r_busy[a][b], r_read_done[a][b], r_written[a][b]};
+        red_or  |= {r_ready[a][b], r_busy[a][b], r_read_done[a][b], r_written[a][b]};
+        for (int c = 0; c < (COLLAPSE_K ? 1 : TILES_PER_DIM); c++) begin
+          arr_and &= {a_ready[a][b][c], a_final[a][b][c], a_next[a][b][c], a_busy[a][b][c]};
+          arr_or  |= {a_ready[a][b][c], a_final[a][b][c], a_next[a][b][c], a_busy[a][b][c]};
         end
       end
   end
+  a_lockstep: assert property (@(posedge clk_i) disable iff (!rstn_i) red_and == red_or && arr_and[3] == arr_or[3] && arr_and[0] == arr_or[0] &&
+                               arr_and[2:1] == {arrays_final, arrays_next_final})
+    else $error("SystolicMesh: a_lockstep: reducers ready/busy/read/written all %b any %b, arrays ready/final/next/busy all %b any %b, acted on %b", red_and,
+                red_or, arr_and, arr_or, {arrays_load_ready, arrays_final, arrays_next_final, arrays_busy});
+`endif
 
   generate
     for (i = 0; i < TILES_PER_DIM; i++) begin : ROW
@@ -775,6 +854,12 @@ module SystolicMesh #(
     else $error("SystolicMesh: row write with no free staging bank, rows without a credit; dropped");
   a_staging_bank_full: assert property (@(posedge clk_i) disable iff (!rstn_i) bcast_release |-> in_full[in_rd])
     else $error("SystolicMesh: BROADCAST copied an empty staging bank");
+  for (genvar q = 0; q < TILES_PER_DIM; q++) begin : STG_READ
+    a_stg_read_free: assert property (@(posedge clk_i) disable iff (!rstn_i) load_en_q |->
+        !(west_wr_q && int'(west_wa_q) / GLOBAL_ELEMENTS == int'(rdA_addr_q[q]) / MATRIX_SIZE) &&
+        !(north_wr_q && int'(north_wa_q) / GLOBAL_ELEMENTS == int'(rdB_addr_q[q]) / MATRIX_SIZE))
+      else $error("SystolicMesh: a_stg_read_free: a host row lands in the staging half that port %0d still reads", q);
+  end
   a_arrays_ready_on_launch: assert property (@(posedge clk_i) disable iff (!rstn_i) (load_we_A != '0) |-> arrays_load_ready)
     else $error("SystolicMesh: broadcast wrote an array whose operand bank was not free");
   a_pack_range: assert property (@(posedge clk_i) disable iff (!rstn_i) sa_q |-> int'(sa_shift_q) < $clog2(MATRIX_SIZE))

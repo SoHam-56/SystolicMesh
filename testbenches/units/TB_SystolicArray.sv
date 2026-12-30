@@ -11,6 +11,7 @@ module TB_SystolicArray #(
 );
   localparam int DW = fmt_pkg::DATA_WIDTH, ACC_W = fmt_pkg::ACC_DATA_WIDTH;
   localparam bit IS_INT = fmt_pkg::EXPONENT_WIDTH == 0;  // the bench's own encoder and decoder
+  localparam int RD_LAT = ($clog2(N * N) <= 5) ? 1 : ($clog2(N * N) + 4) / 5;  // the read's cycles (SystolicArray's rule)
   localparam int U = (K < fmt_pkg::ADD_LATENCY + 1) ? K : fmt_pkg::ADD_LATENCY + 1;
 
   logic clk = 0, rstn = 0;
@@ -95,6 +96,7 @@ module TB_SystolicArray #(
     @(posedge clk) #1;
     for (int s = 0; s < NSETS; s++) begin
       while (!load_ready) @(posedge clk) #1;
+      repeat (3) @(posedge clk) #1;  // ready leads the bank's release by up to LOAD_LEAD cycles: a load's first write is that far behind its launch
       for (int r = 0; r < N; r++) begin
         w_we = 1;
         for (int kk = 0; kk < K; kk++) w_data[kk] = A[s][r][kk];
@@ -119,6 +121,48 @@ module TB_SystolicArray #(
     writer_done = 1;
   end
 
+  // Each read's pixel travels RD_LAT cycles beside the data; read_valid_o must match it on every cycle.
+  int due_s[RD_LAT], due_p[RD_LAT];
+  bit due_v[RD_LAT];
+  int cur_s = 0;
+  always @(posedge clk) begin
+    due_v[0] <= rd_en;
+    due_s[0] <= cur_s;
+    due_p[0] <= int'(rd_addr);
+    for (int i = 1; i < RD_LAT; i++) begin
+      due_v[i] <= due_v[i-1];
+      due_s[i] <= due_s[i-1];
+      due_p[i] <= due_p[i-1];
+    end
+  end
+  always @(negedge clk)
+    if (rstn) begin
+      if (rd_valid !== due_v[RD_LAT-1]) begin
+        failed++;
+        if (failed < 10) $display("  [FAIL] read_valid_o %b, expected %b, %0d cycles after the read", rd_valid, due_v[RD_LAT-1], RD_LAT);
+      end
+      if (due_v[RD_LAT-1]) check_pixel(due_s[RD_LAT-1], due_p[RD_LAT-1]);
+    end
+
+  task automatic check_pixel(input int s, input int p);
+    real gold, mag, got, err, ab;
+    gold = 0.0;
+    mag = 0.0;
+    got = 0.0;
+    for (int kk = 0; kk < K; kk++) begin
+      ab = op(A[s][p/N][kk]) * op(B[s][kk][p%N]);
+      gold += ab;
+      mag += (ab < 0) ? -ab : ab;
+    end
+    for (int u = 0; u < U; u++) got += acc(rd_data[u]);
+    err = (got > gold) ? got - gold : gold - got;
+    checked++;
+    if ($isunknown(rd_data) || (IS_INT ? err != 0.0 : err > 1.0e-5 * mag + 1.0e-12)) begin
+      failed++;
+      if (failed < 10) $display("  [FAIL] set %0d pixel %0d: got %f expected %f, err %e", s, p, got, gold, err);
+    end
+  endtask
+
   initial begin
     for (int s = 0; s < NSETS; s++) begin
       for (int r = 0; r < N; r++) for (int kk = 0; kk < K; kk++) A[s][r][kk] = rnd();
@@ -141,25 +185,13 @@ module TB_SystolicArray #(
       end
       t_final[s] = cyc;
       for (int p = 0; p < N * N; p++) begin
-        automatic real gold = 0.0, mag = 0.0, got = 0.0, err;
         rd_en = 1;
+        cur_s = s;
         rd_addr = p[$clog2(N*N)-1:0];
         rel = (p == N * N - 1);
         @(posedge clk) #1;
         rd_en = 0;
         rel = 0;
-        for (int kk = 0; kk < K; kk++) begin
-          automatic real ab = op(A[s][p/N][kk]) * op(B[s][kk][p%N]);
-          gold += ab;
-          mag += (ab < 0) ? -ab : ab;
-        end
-        for (int u = 0; u < U; u++) got += acc(rd_data[u]);
-        err = (got > gold) ? got - gold : gold - got;
-        checked++;
-        if (rd_valid !== 1'b1 || $isunknown(rd_data) || (IS_INT ? err != 0.0 : err > 1.0e-5 * mag + 1.0e-12)) begin
-          failed++;
-          if (failed < 10) $display("  [FAIL] set %0d pixel %0d: got %f expected %f, err %e", s, p, got, gold, err);
-        end
       end
     end
     wait (writer_done);

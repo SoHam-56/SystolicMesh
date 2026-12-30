@@ -41,7 +41,7 @@ module AccumulationUnit #(
   localparam int RESULT_DATA_WIDTH = fmt_pkg::RESULT_DATA_WIDTH;
   localparam int ADD_LAT = fmt_pkg::ADD_LATENCY;  // fmt_add MESH: valid_i at t, done_o at t+ADD_LAT
   localparam int LEVELS = $clog2(P);  // adder levels; 0 when there is one partial
-  localparam int RD_LAT = (PW <= 6) ? 1 : (PW + 5) / 6;  // the arrays' read: one cycle per 64:1 select stage (SystolicArray's RD_LAT, the same rule)
+  localparam int RD_LAT = (PW <= 5) ? 1 : (PW + 4) / 5;  // the arrays' read: one cycle per 32:1 select stage (SystolicArray's RD_LAT, the same rule)
   localparam int BD = (RD_LAT > 1) ? RD_LAT - 1 : 1;  // the bias word's extra delay stages
   localparam int LAT = RD_LAT + LEVELS * ADD_LAT;  // read issue to tree output
   localparam int BANK_OFFSET = MATRIX_WIDTH * MATRIX_WIDTH;
